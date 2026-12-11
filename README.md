@@ -15,9 +15,16 @@
 
 Snap a handwritten page with the [Papersync app](https://papersync.ai), and it lands in today's note as Markdown.
 
+## What it does
+
+- Adds each page to your daily note as Markdown, or to a folder and file you choose. Works with Periodic Notes.
+- Saves the photo with the text, so the original is one click away.
+- Lays out every scan with a template you can edit.
+- Picks up new scans by itself while Obsidian is open.
+
 ## What you need
 
-- The Papersync app on iPhone or Android.
+- The Papersync app on [iPhone](https://apps.apple.com/app/id6835749926) or [Android](https://play.google.com/store/apps/details?id=ai.papersync.app).
 - An API key from an AI provider you pick in the app. Some providers charge for use.
 - Obsidian on desktop.
 
@@ -41,3 +48,5 @@ Search **Papersync** in **Settings › Community plugins**, or open it in the [p
 ## Help
 
 [Discussions](https://github.com/Papersync/obsidian-papersync/discussions/categories/q-a) for questions, [issues](https://github.com/Papersync/obsidian-papersync/issues/new/choose) for bugs. Building from source: [CONTRIBUTING.md](CONTRIBUTING.md). Licensed under [MIT](LICENSE).
+
+For a bug report, include the lines starting with `[PaperSync] error` from the developer console (Cmd+Option+I on Mac, Ctrl+Shift+I on Windows and Linux).
