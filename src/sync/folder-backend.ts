@@ -40,6 +40,18 @@ function folderAccessError(err: unknown, filePath: string): unknown {
 		: err;
 }
 
+// What discovery needs from a scan JSON. A damaged file reads as "nothing known",
+// so it is still listed and fetchScan reports it by name; skipping it here would
+// let Sync now answer "all synced" about a scan that never imported.
+function peekScanJson(content: string, jsonFile: string): { synced?: unknown; imageFileName?: unknown } {
+	try {
+		return (JSON.parse(content) ?? {}) as { synced?: unknown; imageFileName?: unknown };
+	} catch {
+		logger.warn(`${jsonFile} is not valid JSON`);
+		return {};
+	}
+}
+
 function parseScanJson(content: string, filePath: string): unknown {
 	try {
 		return JSON.parse(content);
@@ -275,7 +287,9 @@ export class FolderBackend implements SyncBackend {
 		// fold them back to their real names so offloaded scans stay discoverable.
 		const entrySet = new Set(entries.map(materializedName));
 		const availableFileNames = [...entrySet];
-		const jsonFiles = availableFileNames.filter((e) => e.endsWith('.json'));
+		// Hidden files are never scans: macOS leaves a binary `._name.json` beside
+		// each file on exFAT and network drives.
+		const jsonFiles = availableFileNames.filter((e) => e.endsWith('.json') && !e.startsWith('.'));
 		const refs: ScanReference[] = [];
 
 		for (const jsonFile of jsonFiles) {
@@ -300,7 +314,7 @@ export class FolderBackend implements SyncBackend {
 					logger.warn(`${jsonFile} is over the scan size limit`);
 				} else if (stat) {
 					const content = await fs.promises.readFile(jsonPath, 'utf-8');
-					const parsed = JSON.parse(content) as { synced?: boolean; imageFileName?: string };
+					const parsed = peekScanJson(content, jsonFile);
 
 					if (parsed.synced === true) {
 						continue;
@@ -327,7 +341,7 @@ export class FolderBackend implements SyncBackend {
 					revision: stat ? `${stat.mtimeMs}:${stat.size}` : undefined,
 				});
 			} catch {
-				logger.warn(`Failed to read ${jsonFile} — may be offloaded or corrupted`);
+				logger.warn(`Failed to read ${jsonFile} — may be offloaded`);
 			}
 		}
 
