@@ -15,6 +15,7 @@ export const STRINGS = {
 	NOTICE_SYNCING: (count: number) => `Papersync: syncing ${count} ${count === 1 ? 'scan' : 'scans'}…`,
 	NOTICE_SYNC_COMPLETE: (count: number) => `Papersync: synced ${count} new ${count === 1 ? 'note' : 'notes'}`,
 	NOTICE_NOTHING_NEW: 'Papersync: all synced, nothing new',
+	NOTICE_NOTHING_NEW_SKIPPED: (count: number) => `Papersync: nothing new. ${count} scan ${count === 1 ? "file can't" : "files can't"} be imported`,
 	NOTICE_WAITING_FOR_DOWNLOAD: (count: number) => `Papersync: ${count} ${count === 1 ? 'scan' : 'scans'} waiting for download`,
 	NOTICE_DOWNLOADING_OFFLOADED: 'Downloading offloaded files...',
 	NOTICE_TOKEN_EXPIRED: 'Your scans are safe. Reconnect Google Drive in settings to resume syncing.',
