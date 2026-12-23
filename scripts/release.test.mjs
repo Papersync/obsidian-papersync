@@ -305,6 +305,15 @@ test('command timeout also stops the grandchildren in its owned group', async ()
     assert.equal(alive, false, 'grandchild must not survive a timeout');
 });
 
+test('a timed-out group that is dead but not reaped yet (macOS EPERM) still rejects cleanly', async (t) => {
+    const kill = process.kill.bind(process);
+    t.mock.method(process, 'kill', (pid, signal) => {
+        if (signal === 'SIGKILL') { throw Object.assign(new Error('kill EPERM'), { code: 'EPERM' }); }
+        return kill(pid, signal);
+    });
+    await assert.rejects(run(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { timeout: 500 }), /exceeded/);
+});
+
 test('missing command reports a startup error without leaving timers behind', async () => {
     await assert.rejects(run('/nonexistent/papersync-release-command', []), { code: 'ENOENT' });
 });
