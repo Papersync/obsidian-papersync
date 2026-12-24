@@ -180,6 +180,30 @@ it('finishes a run that was cut short after the photo was placed', async () => {
 	expect(vault.frontmatter(NOTE)).toEqual({ 'papersync-scans': ['scan'] });
 });
 
+it('a template without a photo: the file is saved, and nothing is said about the note', async () => {
+	const engine = computer(undefined, { ...config, templateString: '## {{ps_scan_time}}\n\n{{ps_markdown}}\n' });
+	writeScan();
+	await importText(engine);
+	const text = vault.text.get(NOTE)!.split('---\n')[2];
+	photoArrives();
+	notices = [];
+	await engine.forceSyncNow({ quiet: true });
+	expect(notices).toEqual([]);
+	expect(vault.binary.has('Attachments/papersync-scan.jpg')).toBe(true);
+	expect(vault.text.get(NOTE)).toContain(text);
+	expect(vault.frontmatter(NOTE)).toEqual({ 'papersync-scans': ['scan'] });
+});
+
+it('says so when a note cannot remember that its photo is missing', async () => {
+	vault.put(NOTE, '---\ntitle: Daily: 23\n---\nMorning\n');
+	const engine = computer();
+	writeScan();
+	await importText(engine);
+	expect(notices).toContain(STRINGS.NOTICE_PHOTO_NOT_EXPECTED(NOTE));
+	await engine.forceSyncNow({ quiet: true });
+	expect(vault.text.get(NOTE)!.match(/Call the plumber/g)).toHaveLength(1);
+});
+
 it('two photos in two notes are one message, and an empty file is not a photo yet', async () => {
 	const engine = computer();
 	writeScan('a', 'Page a');

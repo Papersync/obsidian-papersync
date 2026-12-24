@@ -51,9 +51,34 @@ describe('the default template', () => {
 		expect(place(`${other}\n`)).toBeNull();
 	});
 
-	it('nowhere for a page without words: nothing tells its text from another one', () => {
+	it('a page without words, as long as nothing else in the note could be it', () => {
 		const drawing = renderWithoutPhoto(TEMPLATE, context(''));
-		expect(placePhoto(drawing.lines.join('\n'), drawing, IMAGE)).toBeNull();
+		const text = drawing.lines.join('\n');
+		expect(placePhoto(`${text}\n\n${imported}\n`, drawing, IMAGE)).toBe(`${text}\n> ![[${IMAGE}]]\n\n${imported}\n`);
+		expect(placePhoto(`${text}\n\n${text}\n`, drawing, IMAGE)).toBeNull();
+		expect(placePhoto(`${imported}\n`, drawing, IMAGE)).toBeNull();
+	});
+
+	it('nowhere when there is nothing at all to go by', () => {
+		const empty = renderWithoutPhoto('![[{{ps_image_file}}]]', context(''));
+		expect(placePhoto('A note', empty, IMAGE)).toBeNull();
+	});
+
+	it('the page that was scanned again because the photo was missing: the copy without one', () => {
+		const twice = (first: string, second: string): string => `${imported}${first}\n\n${imported}${second}\n`;
+		expect(place(twice('', '\n> ![[Attachments/papersync-b.jpg]]')))
+			.toBe(twice(`\n> ![[${IMAGE}]]`, '\n> ![[Attachments/papersync-b.jpg]]'));
+		// The first copy was deleted: the other one has its photo.
+		expect(place(`${imported}\n> ![[Attachments/papersync-b.jpg]]\n`)).toBeNull();
+	});
+
+	it.each([
+		['with its photo', '\n> ![[Attachments/papersync-b.jpg]]'],
+		['that waits for its own', ''],
+	])('never with another scan that shares a line, %s', (_name, photo) => {
+		const mine = renderWithoutPhoto(TEMPLATE, context('Shopping\n\nMilk\nBread'));
+		const other = renderWithoutPhoto(TEMPLATE, context('Shopping\n\nEggs\nTea')).lines.join('\n');
+		expect(placePhoto(`${other}${photo}\n`, mine, IMAGE)).toBeNull();
 	});
 
 	it.each([
@@ -76,6 +101,24 @@ describe('the default template', () => {
 });
 
 describe('other templates', () => {
+	it('photo between the heading and the text: never above the heading or under the scan before', () => {
+		const e = renderWithoutPhoto('{{ps_separator}}\n\n## {{ps_scan_time}}\n\n![[{{ps_image_file}}]]\n\n{{ps_markdown}}', context('One\nTwo\nThree\nFour\nFive\nSix\nSeven\nEight\nNine\nTen\nEleven\nTwelve'));
+		const note = (skip: number): string => `Earlier page\n\n${e.lines.filter((_, i) => i < 5 || i >= 5 + skip).join('\n')}\n`;
+		expect(placePhoto(note(0), e, 'p.jpg')).toContain('## 2:30 PM\n\n![[p.jpg]]\n\nOne\n');
+		expect(placePhoto(note(1), e, 'p.jpg')).toMatch(/## 2:30 PM\n+!\[\[p.jpg\]\]\n+Two\n/);
+		for (const skip of [2, 3, 4, 5]) {
+			expect(placePhoto(note(skip), e, 'p.jpg')).toBeNull();
+		}
+		// A corrected first line does not matter.
+		expect(placePhoto(note(0).replace('One\n', 'One!\n'), e, 'p.jpg')).toContain('## 2:30 PM\n\n![[p.jpg]]\n\nOne!\n');
+	});
+
+	it('photo between two of the scan\'s own lines: one of them has to be there', () => {
+		const e = renderWithoutPhoto('{{ps_title}}\n![[{{ps_image_file}}]]\n{{ps_markdown}}', { ...context('One\nTwo\nThree\nFour'), ps_title: 'Title' });
+		expect(placePhoto('Title!\nOne\nTwo\nThree\nFour', e, 'p.jpg')).toBe('Title!\n![[p.jpg]]\nOne\nTwo\nThree\nFour');
+		expect(placePhoto('Title!\nOne!\nTwo\nThree\nFour', e, 'p.jpg')).toBeNull();
+	});
+
 	const roundTrip = (template: string, markdown = 'First line\n\nLast line'): { without: string; with: string | null } => {
 		const e = renderWithoutPhoto(template, context(markdown));
 		const without = e.lines.join('\n');
@@ -101,6 +144,11 @@ describe('other templates', () => {
 			without: 'Page of the book\n\nFirst line\n\nLast line\n\nFile: ',
 			with: 'Before\n\nPage ![[p.jpg]] of the book\n\nFirst line\n\nLast line\n\nFile: p.jpg\n\nAfter',
 		});
+	});
+
+	it('photo inside a sentence that was changed', () => {
+		const e = renderWithoutPhoto('{{ps_markdown}}\n\nPage ![[{{ps_image_file}}]] of the book', context('One\nTwo'));
+		expect(placePhoto('One\nTwo\n\nPage 3 of the book', e, 'p.jpg')).toBeNull();
 	});
 
 	it('no photo in the template: nothing to add to the note', () => {

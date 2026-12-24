@@ -82,8 +82,10 @@ export interface ImportedNote {
 }
 
 export interface AddedPhoto {
+	// 'unclear': the photo is saved, but where it belongs in the note is not certain.
+	// 'saved': the template shows no photo, so having the file is all there is to do.
 	// 'settled': the note no longer asks for this photo, nothing was done.
-	outcome: 'added' | 'changed' | 'settled';
+	outcome: 'added' | 'unclear' | 'saved' | 'settled';
 	imageName: string;
 }
 
@@ -212,7 +214,7 @@ export class NoteCreator {
 	/**
 	 * Adds a photo that arrived after its text was imported. It goes where the template
 	 * has it, next to that text and nowhere else. When its place is not certain, the
-	 * note's text is left alone and the photo is only saved ('changed'). Either way the
+	 * note's text is left alone and the photo is only saved ('unclear'). Either way the
 	 * note no longer lists it as missing.
 	 */
 	async addPhoto(file: TFile, scanFile: ScanFile, imageData: ArrayBuffer, scanId: string): Promise<AddedPhoto> {
@@ -231,13 +233,17 @@ export class NoteCreator {
 		// nobody remembers: try both.
 		const entries = [true, false].map((below) =>
 			this.textOnly(config.templateString, this.contextFor(scanFile, getDailyNotesConfig(this.app), '', below)));
-		let outcome: AddedPhoto['outcome'] = 'changed';
+		let outcome: AddedPhoto['outcome'] = 'unclear';
 		await this.vault.process(file, (content) => {
+			if (entries[0]!.photoLines.length === 0) {
+				outcome = 'saved';
+				return content;
+			}
 			// In the note already: a run that was cut short, or the user's own doing.
 			const placed = content.includes(imageName)
 				? content
 				: entries.map((entry) => placePhoto(content, entry, imagePath)).find((text) => text !== null);
-			outcome = placed === undefined ? 'changed' : 'added';
+			outcome = placed === undefined ? 'unclear' : 'added';
 			return placed ?? content;
 		});
 		await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {

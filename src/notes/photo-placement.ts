@@ -73,53 +73,55 @@ function comparable(line: string): string {
 	return line.replace(TASK_BOX, '$1 ').replace(TASK_DONE_DATE, '');
 }
 
-// Past the end of the note there is no line, and that equals nothing.
-function sameLine(inNote: string | undefined, imported: string): boolean {
-	return inNote !== undefined && comparable(inNote) === comparable(imported);
-}
+const ANY_SCAN_PHOTO = /!\[\[[^\]\n]*papersync-[^\]\n]*\.(?:jpg|png)/;
 
-// Line numbers of the lines that appear exactly once.
-function uniqueLines(lines: string[]): Map<string, number> {
-	const seen = new Map<string, number>();
-	const repeated = new Set<string>();
-	lines.forEach((line, index) => {
-		if (seen.has(line)) {repeated.add(line);}
-		seen.set(line, index);
-	});
-	for (const line of repeated) {seen.delete(line);}
-	return seen;
+// The first line with text in it, from an index on, up or down.
+function nextText(lines: string[], from: number, step: 1 | -1): string | undefined {
+	let i = from;
+	while (lines[i]?.trim() === '') {i += step;}
+	return lines[i];
 }
 
 // Finds the scan's text in a note by its lines, not by its position: the user may have
-// written above it, ticked its tasks or edited part of it since. An anchor is a line of
-// the scan's own words that exists once in the scan and once in the note. A heading or
-// a "Source" line is not one: the next scan of the day has the same.
+// written above it, ticked its tasks or edited part of it since. The text is laid over
+// the note at every height, and it is this scan's when more than half of its own lines
+// are there. A heading or a "Source" line is not one of those: the next scan of the day
+// has the same. A scan without words has only such lines, so all of them have to match.
 //
-// From the nearest anchor the photo's line is counted off, and the line next to it has
-// to be the one that was there on import. Lines added or removed in between, a second
-// copy of the text, or text that is gone all make that fail, and then there is no
-// place: never a guess.
-function findPlace(entry: TextOnlyEntry, note: string[], photo: PhotoLine): number | null {
-	const { lines } = entry;
-	const inEntry = uniqueLines(lines.map(comparable));
-	const inNote = uniqueLines(note.map(comparable));
-	const anchors = lines
-		.map((line, index) => ({ line: comparable(line), index }))
-		.filter(({ line }) => line.trim() !== '' && !entry.fixed.has(line) && inEntry.has(line) && inNote.has(line));
-	const above = anchors.filter(({ index }) => index < photo.at).pop();
-	const below = anchors.find(({ index }) => index >= photo.at);
+// Around the photo's line, the template's lines have to be the ones that were there on
+// import, and no other scan's photo may be. Lines added or removed in between, text that
+// is gone or that fits in two places all make that fail, and then there is no place:
+// never a guess.
+function findPlace(entry: TextOnlyEntry, noteLines: string[], photo: PhotoLine): number | null {
+	const scan = entry.lines.map(comparable);
+	const note = noteLines.map(comparable);
+	const fixed = new Set([...entry.fixed].map(comparable));
+	const texts = [...scan.keys()].filter((i) => scan[i]!.trim() !== '');
+	const own = texts.filter((i) => !fixed.has(scan[i]!));
+	const [proof, needed] = own.length > 0 ? [own, Math.floor(own.length / 2) + 1] : [texts, texts.length];
+	if (needed === 0) {return null;}
 
-	for (const anchor of [above, below]) {
-		if (!anchor) {continue;}
-		const place = inNote.get(anchor.line)! + photo.at - anchor.index;
-		const fits = photo.without !== null
-			? note[place] === photo.without
-			: anchor === above
-				? sameLine(note[place - 1], lines[photo.at - 1]!)
-				: sameLine(note[place], lines[photo.at]!);
-		if (fits) {return place;}
+	const inLine = photo.without !== null;
+	const after = inLine ? 1 : 0;
+	const fits = (place: number): boolean => {
+		if (inLine && noteLines[place] !== photo.without) {return false;}
+		const around = [
+			[nextText(scan, photo.at - 1, -1), nextText(note, place - 1, -1)],
+			[nextText(scan, photo.at + after, 1), nextText(note, place + after, 1)],
+		];
+		if (around.some(([, there]) => there !== undefined && ANY_SCAN_PHOTO.test(there))) {return false;}
+		const beside = around.filter(([imported]) => imported !== undefined);
+		return beside.every(([imported, there]) => there === imported || !fixed.has(imported!))
+			&& (inLine || beside.some(([imported, there]) => there === imported));
+	};
+
+	const places: number[] = [];
+	for (let top = -photo.at; top + photo.at <= note.length; top++) {
+		if (proof.filter((i) => note[top + i] === scan[i]).length >= needed && fits(top + photo.at)) {
+			places.push(top + photo.at);
+		}
 	}
-	return null;
+	return places.length === 1 ? places[0]! : null;
 }
 
 /**

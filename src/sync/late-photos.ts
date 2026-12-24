@@ -119,7 +119,7 @@ export class LatePhotos {
 			const { outcome, imageName } = await this.notes.addPhoto(file, scanFile, image, ref.id);
 			if (outcome === 'added') {
 				addedTo.push(file.path);
-			} else if (outcome === 'changed') {
+			} else if (outcome === 'unclear') {
 				showPhotoNotPlaced(this.app, file.path, imageName);
 				told = true;
 			}
