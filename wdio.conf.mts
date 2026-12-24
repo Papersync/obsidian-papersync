@@ -50,6 +50,8 @@ const versions: [string, string][] = [
 if (await obsidianBetaAvailable(cacheDir)) {
 	versions.push(['latest-beta', 'latest']);
 }
+// scripts/e2e-docker.mjs runs one row per container and collects what a red test looked like.
+const { OBSIDIAN_E2E_ROW: row, OBSIDIAN_E2E_OUT: out } = process.env;
 
 export const config = {
 	runner: 'local',
@@ -57,7 +59,7 @@ export const config = {
 	maxInstances: 1,
 	cacheDir,
 
-	capabilities: versions.map(([appVersion, installerVersion]) => ({
+	capabilities: versions.filter(([appVersion]) => row === undefined || row === appVersion).map(([appVersion, installerVersion]) => ({
 		browserName: 'obsidian',
 		browserVersion: appVersion,
 		'wdio:obsidianOptions': {
@@ -72,6 +74,12 @@ export const config = {
 	services: ['obsidian'],
 	framework: 'mocha',
 	reporters: ['spec', 'obsidian'],
+
+	afterTest: async (test: { title: string }, _context: unknown, { passed }: { passed: boolean }) => {
+		if (!passed && out !== undefined) {
+			await browser.saveScreenshot(path.join(out, `${row}-${test.title.replace(/[^\w]+/g, '-').slice(0, 80)}.png`)).catch(() => undefined);
+		}
+	},
 
 	mochaOpts: {
 		ui: 'bdd',

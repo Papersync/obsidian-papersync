@@ -22,7 +22,7 @@ export default tseslint.config(
 	...obsidianmd.configs.recommended,
 	globalIgnores([
 		// Node-only maintainer commands are exercised by test:release, not Obsidian UI rules.
-		"scripts/release*.mjs",
+		"scripts/*.mjs",
 		"node_modules",
 		"dist",
 		"esbuild.config.mjs",

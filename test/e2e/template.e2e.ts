@@ -1,24 +1,12 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { configureFolderBackend, vaultBasePath, openPluginSettings, closeSettings, focusSettingsUI, switchToMainWindow, writeScan, triggerSyncNow, waitForNotes, isoStamp } from './helpers';
+import { configureFolderBackend, vaultBasePath, openPluginSettings, closeSettings, focusSettingsUI, switchToMainWindow, writeScan, triggerSyncNow, waitForNotes, isoStamp, leaveField, typeInto } from './helpers';
 
 // The Template section only renders once a backend is connected, so this spec
 // connects the folder backend itself rather than skipping when it happens to
 // find one. It previously gated on `text.includes('Change storage')` and called
 // this.skip() — a condition a clean test vault never satisfies, so all three
 // tests silently never ran while the suite still reported the file as passed.
-
-// Leave a settings field the way a user does, by clicking elsewhere (its row's
-// label). A WebDriver Tab key does not move focus on the Electron 28 row, so it
-// cannot stand in for leaving the field.
-// `name` is a setting's visible name, or a CSS selector for its row (starting with '.').
-async function leaveField(name: string): Promise<void> {
-	const row = name.startsWith('.') ? browser.$(name) : browser.$(`.setting-item*=${name}`);
-	await (await row.$('.setting-item-name')).click();
-	await browser.waitUntil(async () => browser.execute(() => document.activeElement?.tagName !== 'INPUT'), {
-		timeout: 3000, interval: 100, timeoutMsg: `focus never left the ${name} field`,
-	});
-}
 
 describe('Template editor', function () {
 	const SCANS = 'Papersync-template-scans';
@@ -132,8 +120,8 @@ describe('Template editor', function () {
 		const warningShown = async (): Promise<boolean> => {
 			await focusSettingsUI();
 			return browser.execute(() => {
-				const row = document.querySelector('.papersync-warning-row') as HTMLElement | null;
-				return !!row && row.getClientRects().length > 0 && (row.textContent ?? '').includes('still embeds the scan image');
+				return Array.from(document.querySelectorAll('.papersync-warning-row'))
+					.some((row) => row.getClientRects().length > 0 && (row.textContent ?? '').includes('still embeds the scan image'));
 			});
 		};
 		const toggleSaveImages = async (): Promise<void> => {
@@ -179,7 +167,8 @@ describe('Template editor', function () {
 		const editor = await browser.$('.papersync-template-editor');
 		await editor.waitForExist({ timeout: 10_000 });
 		const original = await editor.getValue();
-		await editor.setValue(`## ${marker}\n\n{{ps_markdown}}`);
+		// typeInto, not setValue: Electron 28 can drop the first keys in a new window.
+		await typeInto('.papersync-template-editor', `## ${marker}\n\n{{ps_markdown}}`);
 
 		await focusSettingsUI();
 		const notesFolder = await browser.execute(() => {
@@ -187,8 +176,7 @@ describe('Template editor', function () {
 			return !!item?.querySelector('input');
 		});
 		expect(notesFolder).toBe(true);
-		const input = await browser.$('.papersync-custom-folder input');
-		await input.setValue(folder); // focusing this field left the template editor
+		await typeInto('.papersync-custom-folder input', folder); // focusing this field left the template editor
 		await leaveField('.papersync-custom-folder');
 
 		// Both edits persisted and reached the engine.
