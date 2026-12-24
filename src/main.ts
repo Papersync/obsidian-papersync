@@ -14,6 +14,7 @@ import { FolderBackend } from '@/sync/folder-backend';
 import type { SyncBackend } from '@/sync/sync-backend';
 import { SyncEngine } from '@/sync/sync-engine';
 import type { NoteCreatorConfig } from '@/notes/note-creator';
+import { isEmptyTemplate } from '@/notes/template-engine';
 import { SyncState } from '@/sync/sync-state';
 import type { SyncStateSnapshot } from '@/sync/sync-state';
 import { ErrorHandler } from '@/errors/error-handler';
@@ -47,6 +48,19 @@ function doneText({ stuck, waitingForPhoto, pendingCount }: SyncStateSnapshot): 
 	return waitingForPhoto > 0 ? STRINGS.STATUS_WAITING_FOR_PHOTO(waitingForPhoto) : STRINGS.STATUS_SYNCED;
 }
 
+function statusText(snap: SyncStateSnapshot): string {
+	if (snap.status === 'error') {return STRINGS.STATUS_ERROR;}
+	if (snap.templateEmpty) {return STRINGS.STATUS_TEMPLATE_EMPTY;}
+	switch (snap.status) {
+		case 'syncing':
+			return STRINGS.STATUS_PENDING(snap.pendingCount);
+		case 'offline':
+			return STRINGS.STATUS_OFFLINE;
+		default:
+			return doneText(snap);
+	}
+}
+
 // A read-through view of the committed settings, so the engine always sees the
 // latest commit without being handed a new object.
 function committedView(read: () => PluginSettings): NoteCreatorConfig {
@@ -74,6 +88,8 @@ export default class PaperSyncPlugin extends Plugin {
 		isEditingTemplate: () => this.settingsTab?.isEditingTemplate ?? false,
 	});
 	private conflictAnnounced = false;
+	// The last thing said about the template: a newer one takes its place.
+	private templateNotice: Notice | null = null;
 	private saveRetry: number | null = null;
 	private fileCheck: number | null = null;
 	private saveFailed = false;
@@ -203,9 +219,30 @@ export default class PaperSyncPlugin extends Plugin {
 		const savedPhotos = this.committed.downloadImages;
 		Object.assign(this.committed, this.settings, this.store.heldValues);
 		this.driveBackend?.reschedule();
+		this.checkTemplate();
 		// Nothing waits for its photo any more: the text goes in now, not at the next look.
 		if (savedPhotos && !this.committed.downloadImages) {void this.syncEngine?.forceSyncNow({ quiet: true });}
 	}
+
+	/** Of the template imports use: a field that was just cleared is not finished yet. */
+	get isTemplateEmpty(): boolean {
+		return isEmptyTemplate(this.committed.templateString);
+	}
+
+	private checkTemplate(): void {
+		this.syncEngine?.checkTemplate();
+		this.settingsTab?.updateTemplateState();
+	}
+
+	private readonly onTemplateEmpty = (empty: boolean): void => {
+		this.templateNotice?.hide();
+		this.templateNotice = null;
+		if (!empty) {return;}
+		this.templateNotice = new Notice(STRINGS.NOTICE_TEMPLATE_EMPTY, 10_000);
+		this.templateNotice.containerEl.addEventListener('click', () => {
+			void this.openSettings().then(() => this.settingsTab?.scrollToEmptyTemplate());
+		});
+	};
 
 	// A finished edit: used from the next scan on, and shared with the vault. Another
 	// computer uses what arrives there at once, so half-typed text must never be saved.
@@ -224,6 +261,7 @@ export default class PaperSyncPlugin extends Plugin {
 	private afterFile({ changed, connected, saved }: FileResult): void {
 		if (this.unloaded) {return;}
 		this.announceConflict();
+		this.checkTemplate();
 		if (saved) {
 			this.saveFailed = false;
 		} else {
@@ -252,7 +290,8 @@ export default class PaperSyncPlugin extends Plugin {
 	private announceConflict(): void {
 		if (this.store.templateConflict && !this.conflictAnnounced) {
 			// Not for good: it would cover the choice itself. The row in Settings stays.
-			new Notice(STRINGS.NOTICE_TEMPLATE_CONFLICT, 10_000);
+			this.templateNotice?.hide();
+			this.templateNotice = new Notice(STRINGS.NOTICE_TEMPLATE_CONFLICT, 10_000);
 			this.settingsTab?.showTemplateConflict();
 		}
 		this.conflictAnnounced = this.store.templateConflict;
@@ -557,7 +596,7 @@ export default class PaperSyncPlugin extends Plugin {
 	private readonly graceOverride = (): unknown => this.settings.companionGraceOverrideMs;
 
 	private newEngine(backend: SyncBackend): SyncEngine {
-		return new SyncEngine(backend, this.app, this.engineConfig, this.errorHandler, this.syncState, this.graceOverride);
+		return new SyncEngine(backend, this.app, this.engineConfig, this.errorHandler, this.syncState, this.graceOverride, this.onTemplateEmpty);
 	}
 
 	// A fresh engine runs on a fresh state that has not notified anyone yet. Left
@@ -573,24 +612,7 @@ export default class PaperSyncPlugin extends Plugin {
 	}
 
 	private onSyncStateChanged(snap: SyncStateSnapshot): void {
-		// Update status bar
-		if (this.statusBarEl) {
-			switch (snap.status) {
-				case 'synced':
-				case 'idle':
-					this.statusBarEl.setText(doneText(snap));
-					break;
-				case 'syncing':
-					this.statusBarEl.setText(STRINGS.STATUS_PENDING(snap.pendingCount));
-					break;
-				case 'error':
-					this.statusBarEl.setText(STRINGS.STATUS_ERROR);
-					break;
-				case 'offline':
-					this.statusBarEl.setText(STRINGS.STATUS_OFFLINE);
-					break;
-			}
-		}
+		this.statusBarEl?.setText(statusText(snap));
 
 		const enteringError = snap.status === 'error' && this.lastStatus !== 'error';
 		this.lastStatus = snap.status;

@@ -36,6 +36,7 @@ export const STRINGS = {
 	STATUS_PENDING: (count: number) => `Papersync: ${count} pending`,
 	STATUS_WAITING: (count: number) => `Papersync: ${count} waiting for download`,
 	STATUS_WAITING_FOR_PHOTO: (count: number) => `Papersync: ${count} waiting for ${count === 1 ? 'a photo' : 'photos'}`,
+	STATUS_TEMPLATE_EMPTY: 'Papersync: paused, the template is empty',
 	STATUS_STUCK: (count: number) => `Papersync: ${count} ${count === 1 ? 'scan' : 'scans'} not imported`,
 	STATUS_ERROR: 'Papersync: error',
 	STATUS_OFFLINE: 'Papersync: offline',
@@ -55,6 +56,7 @@ export const STRINGS = {
 	NOTICE_NOTE_BUSY: 'Papersync: a scan waits until Templater has finished its note. It is added by itself then.',
 	NOTICE_NOTE_GONE: (name: string) => `Papersync: the note "${name}" was moved or deleted`,
 	NOTICE_TEMPLATE_CONFLICT: 'Papersync: your note template was changed on another computer while you edited it here. Choose which one to keep in the Papersync settings.',
+	NOTICE_TEMPLATE_EMPTY: 'Syncing is paused because the Papersync template is empty. Click here to open the settings.',
 	NOTICE_SETTINGS_UNREADABLE: "Papersync can't read its settings file. The vault may still be syncing. Nothing is imported until the file can be read or you connect your scans again.",
 	NOTICE_SETTINGS_UNSAVED: "Papersync couldn't save your settings: the file is locked or the disk is full. They are in use, and it keeps trying to save them.",
 	NOTICE_SETTINGS_KEPT: (path: string) => `Papersync's settings file could not be read, so it was replaced. The old one is kept as ${path}`,
@@ -112,6 +114,11 @@ export const STRINGS = {
 	SETTINGS_NEW_COMPUTER_FOLDER_DESC: (name: string) => `Papersync can't find the folder "${name}" on this computer. Choose where this computer finds your scans, or reconnect the drive they are on. Your other computers stay as they are.`,
 	SETTINGS_TEMPLATE_CONFLICT_TITLE: 'This template was also changed on another computer',
 	SETTINGS_TEMPLATE_CONFLICT_DESC: 'Nothing was replaced. Scans use the other one until you choose.',
+	SETTINGS_TEMPLATE_CONFLICT_EMPTY_DESC: 'Nothing was replaced. The other one is empty, so scans wait until you choose.',
+	SETTINGS_TEMPLATE_EMPTY_STATE: 'Paused, the template is empty',
+	SETTINGS_TEMPLATE_EMPTY_TITLE: 'Syncing is paused because the template is empty',
+	SETTINGS_TEMPLATE_EMPTY_DESC: 'Write a template below, or bring the default one back. Waiting scans are added right away.',
+	SETTINGS_TEMPLATE_EMPTY_BUTTON: 'Use the default template',
 	SETTINGS_CONNECTED: 'Connected to Google Drive',
 	// Google sent the user back with an error (Cancel, Deny, a blocked account).
 	OAUTH_SIGN_IN_ENDED: (error: string) =>

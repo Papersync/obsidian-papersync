@@ -9,10 +9,12 @@ import { createSyncError } from '@/errors/sync-error';
 import { ErrorHandler, isSyncError, stateMessageFor } from '@/errors/error-handler';
 import { SyncState } from '@/sync/sync-state';
 import { isOnline } from '@/utils/platform';
+import { errorMessage } from '@/utils/error-message';
 import { logger } from '@/utils/logger';
 import { STRINGS } from '@/utils/strings';
 import { showScansAdded } from '@/ui/added-notice';
 
+import { isEmptyTemplate } from '@/notes/template-engine';
 import { importedScans } from '@/notes/scan-records';
 import { retryPause } from '@/sync/retry-schedule';
 import { checkScanName } from '@/sync/scan-name';
@@ -38,6 +40,11 @@ const TOLD_KEY = 'papersync-photo-told';
 // How long after writing a scan its note is looked at once more. Longer than a plugin needs
 // to start on a new note; one that is at work then is waited for.
 export const LOOK_AFTER_MS = 10_000;
+
+// While the template is empty and scans wait for it, the user hears about it once a day.
+// Looked at every hour: a timer for a whole day would not count the hours asleep.
+const REMIND_AFTER_MS = 24 * 60 * 60_000;
+const REMIND_CHECK_MS = 60 * 60_000;
 
 // A scan written into a note a moment ago. Another plugin that was filling that note in can
 // put its older copy back, so the note is looked at once more. Only for as long as Obsidian
@@ -112,6 +119,9 @@ export class SyncEngine {
 	private retryLater = new Set<string>();
 	private retryTimer: number | null = null;
 	private retryStep = 0;
+	// Runs while the template is empty.
+	private reminder: number | null = null;
+	private remindedAt = 0;
 	// False between stop() and the next start(): nothing may import meanwhile.
 	private active = true;
 
@@ -123,7 +133,9 @@ export class SyncEngine {
 		state: SyncState,
 		// Test-only (settings.companionGraceOverrideMs, E2E-injected, never persisted
 		// across a load): a photo is late sooner, so specs need not wait it out.
-		graceOverride?: GraceOverrideSupplier
+		graceOverride?: GraceOverrideSupplier,
+		// Says that the template is empty (true), or that this is over.
+		private readonly onTemplateEmpty?: (empty: boolean) => void
 	) {
 		// Quiet: it must not announce "nothing new" or "offline" the user never asked about.
 		this.photoWait = new PhotoWait(() => this.forceSyncNow({ quiet: true }), graceOverride);
@@ -153,6 +165,7 @@ export class SyncEngine {
 
 	start(): void {
 		this.active = true;
+		this.checkTemplate();
 		this.photoWait.resume();
 		if (!this.backend.needsNetwork) {
 			this.backend.start();
@@ -176,6 +189,7 @@ export class SyncEngine {
 		this.rerunRequested = false;
 		this.clearRetryTimer();
 		this.clearLookTimer();
+		this.clearReminder();
 		this.looks.clear();
 		this.unmarked.clear();
 		this.photoWait.pause();
@@ -184,9 +198,66 @@ export class SyncEngine {
 		this.backend.stop();
 	}
 
+	// Read as it is now, not as it was when a batch began.
+	private get isPaused(): boolean {
+		return isEmptyTemplate(this.noteCreator.config.templateString);
+	}
+
+	/** Called after every finished edit of the settings, here or on another computer. */
+	checkTemplate(): void {
+		if (!this.active || this.isPaused === (this.reminder !== null)) {return;}
+		if (this.isPaused) {
+			this.reminder = window.setInterval(() => void this.remind(), REMIND_CHECK_MS);
+			this.state.setTemplateEmpty(true);
+			this.sayTemplateEmpty();
+			return;
+		}
+		this.clearReminder();
+		this.state.setTemplateEmpty(false);
+		// Whatever waited goes in now.
+		void this.forceSyncNow({ quiet: true });
+	}
+
+	private sayTemplateEmpty(): void {
+		this.remindedAt = Date.now();
+		this.onTemplateEmpty?.(true);
+	}
+
+	private async remind(): Promise<void> {
+		if (Date.now() - this.remindedAt < REMIND_AFTER_MS) {return;}
+		try {
+			const listing = await this.backend.discoverUnsynced();
+			if (this.reminder !== null && listing.some((ref) => !ref.imported && !this.isDone(ref))) {this.sayTemplateEmpty();}
+		} catch (err) {
+			logger.warn(`Could not look for waiting scans: ${errorMessage(err)}`);
+		}
+	}
+
+	private clearReminder(): void {
+		if (this.reminder !== null) {
+			window.clearInterval(this.reminder);
+			this.reminder = null;
+			this.onTemplateEmpty?.(false);
+		}
+	}
+
+	// The source answered while the template is empty. Its scans are neither opened nor
+	// counted as dealt with, so they are all listed again later.
+	private leaveWaiting(): void {
+		if (this.state.status === 'error') {this.state.setStatus('idle');}
+	}
+
+	private isDone(ref: ScanReference): boolean {
+		return this.written.has(ref.id) || (ref.revision !== undefined && this.seenSynced.get(ref.id) === ref.revision);
+	}
+
 	async forceSyncNow({ quiet = false }: { quiet?: boolean } = {}): Promise<void> {
 		if (!this.active) {
 			logger.info('Sync engine stopped; not syncing');
+			return;
+		}
+		if (this.isPaused) {
+			if (!quiet) {this.sayTemplateEmpty();}
 			return;
 		}
 		if (this.backend.needsNetwork && !isOnline()) {
@@ -206,7 +277,7 @@ export class SyncEngine {
 			const refs = await this.backend.discoverUnsynced();
 			this.sourceUnavailable = false;
 			this.pollFailures = 0;
-			if (refs.length > 0) {
+			if (refs.length > 0 || this.isPaused) {
 				await this.processBatch(refs, !quiet);
 			} else {
 				await this.nothingListed(refs);
@@ -237,6 +308,10 @@ export class SyncEngine {
 		// A discovery that finished after stop() (Change Storage, unload) must not
 		// import from the source that was just abandoned.
 		if (!this.active) {return;}
+		if (this.isPaused) {
+			this.leaveWaiting();
+			return;
+		}
 		if (!this.state.tryStartSync()) {
 			this.rerunRequested = true;
 			return;
@@ -252,8 +327,7 @@ export class SyncEngine {
 			const photoMissing = (ref: ScanReference): boolean => downloadImages && ref.imagePath === '' && !this.withoutPhoto.has(ref.id);
 			// Known to wait, and nothing about them changed: not opened again.
 			const waiting = open.filter((ref) => photoMissing(ref) && this.photoWait.isUnchanged(ref));
-			const isDone = (ref: ScanReference): boolean => this.written.has(ref.id) || (ref.revision !== undefined && this.seenSynced.get(ref.id) === ref.revision);
-			const unsyncedRefs = open.filter((ref) => !isDone(ref) && !waiting.includes(ref)).sort((a, b) => {
+			const unsyncedRefs = open.filter((ref) => !this.isDone(ref) && !waiting.includes(ref)).sort((a, b) => {
 				// Order by createdTime so the persisted cursor can advance as a
 				// contiguous high-water mark (see earliestFailureTime below). Refs
 				// without a createdTime (folder backend) keep a stable id order, after the
@@ -309,15 +383,15 @@ export class SyncEngine {
 			// (saveProgress).
 			let earliestFailureTime = waiting.reduce<string | null>((time, ref) => earlier(time, ref.createdTime), null);
 			// Scans a note already lists are behind us without having been opened.
-			const processedTimes = refs.filter((ref) => ref.imported || isDone(ref)).flatMap((ref) => ref.createdTime ?? []);
+			const processedTimes = refs.filter((ref) => ref.imported || this.isDone(ref)).flatMap((ref) => ref.createdTime ?? []);
 			let missedInARow = 0;
 
 			batches: for (let i = 0; i < unsyncedRefs.length; i += BATCH_SIZE) {
 				const chunk = unsyncedRefs.slice(i, i + BATCH_SIZE);
 
 				for (const ref of chunk) {
-					if (!this.active) {
-						logger.info('Sync engine stopped mid-batch; leaving the rest for later');
+					if (!this.active || this.isPaused) {
+						logger.info('Sync stopped or paused mid-batch; leaving the rest for later');
 						earliestFailureTime = earlier(earliestFailureTime, ref.createdTime);
 						break batches;
 					}
@@ -349,6 +423,8 @@ export class SyncEngine {
 							checkScanName(ref.id);
 
 							const image = downloadImages ? await this.fetchPhoto(ref) : null;
+							// Emptied while this scan came down.
+							if (this.isPaused) {return 'paused';}
 							if (
 								downloadImages && image === null && !this.withoutPhoto.has(ref.id) &&
 								// Not even a note is made for it. One that names no photo may have none.
@@ -406,7 +482,7 @@ export class SyncEngine {
 					if (this.stuck.failedForGood(ref)) {
 						this.pendingNetwork.delete(ref.id);
 						if (ref.createdTime) {processedTimes.push(ref.createdTime);}
-					} else if (result === null || result === 'waiting-image') {
+					} else if (result === null || result === 'waiting-image' || result === 'paused') {
 						if (result === null && gaveUp && NETWORK_WAIT_ERRORS.has(gaveUp.type)) {
 							this.pendingNetwork.add(ref.id);
 						} else {
@@ -463,7 +539,7 @@ export class SyncEngine {
 				// A manual Sync now that imported nothing still answers the user: scans
 				// waiting for their photo, files skipped for good in an earlier pass, or
 				// nothing new. A failure in this pass already showed its own notice.
-				if (manual && addedTo.length === 0 && failed === 0 && !saidLate) {
+				if (manual && addedTo.length === 0 && failed === 0 && !saidLate && !this.isPaused) {
 					new Notice(this.nothingImportedNotice());
 				}
 			}
@@ -569,6 +645,8 @@ export class SyncEngine {
 	}
 
 	private async lookAgain(): Promise<void> {
+		// It may have to write. Asked for again by the pass that runs once there is a template.
+		if (this.isPaused) {return;}
 		// A batch is running: the next look is asked for when it ends.
 		if (!this.state.tryStartSync()) {return;}
 		try {
@@ -609,6 +687,7 @@ export class SyncEngine {
 		const photo = look.withPhoto ? saved ?? await this.fetchPhoto(look.ref) : null;
 		if (look.withPhoto && photo === null) {throw createSyncError('folder_access', `The photo of ${scanId} is gone`, true);}
 		if (!this.active) {return null;}
+		if (this.isPaused) {return LOOK_AFTER_MS;}
 		const result = await this.noteCreator.createOrAppend(scanFile, photo, scanId, true);
 		if (!result.added) {return null;}
 		Object.assign(look, { note: result.note, photo: result.photo, putOff: 0, again: true });
@@ -662,6 +741,10 @@ export class SyncEngine {
 	// is waiting any more, and an error from earlier polls is over.
 	private handleEmptyPoll(listing: ScanListing): void {
 		this.pollFailures = 0;
+		if (this.isPaused) {
+			this.leaveWaiting();
+			return;
+		}
 		const waited = this.pendingNetwork.size + this.photoWait.count > 0;
 		void this.nothingListed(listing).then(() => this.scheduleNext());
 		if (this.state.status === 'error' || waited) {
