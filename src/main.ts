@@ -1,9 +1,11 @@
 import { Notice, Plugin, requireApiVersion } from 'obsidian';
-import { DEFAULT_SETTINGS, PaperSyncSettingTab, migrateSettings } from '@/settings';
-import { sanitizeSettings } from '@/settings-validation';
+import { DEFAULT_SETTINGS, PaperSyncSettingTab } from '@/settings';
 import type { PluginSettings } from '@/settings';
+import { SettingsStore } from '@/settings-store';
+import type { SharedSettings } from '@/settings-store';
 import { setDebugLogging, logger } from '@/utils/logger';
 import { errorMessage } from '@/utils/error-message';
+import { isExistingDirectory } from '@/utils/fs';
 import { STRINGS } from '@/utils/strings';
 import { OAuthManager, isAuthSuperseded } from '@/auth/oauth-manager';
 import { readSecret, writeSecret } from '@/auth/secret-store';
@@ -25,6 +27,10 @@ import { createFakeScanOnDrive } from '@/utils/dev-tools';
 // Set by esbuild `define` (esbuild.config.mjs): true only for `npm run dev`.
 declare const __DEV_MODE__: boolean;
 
+// Keys in Obsidian's storage for this vault on this computer.
+const CONNECTION_KEY = 'papersync-connection';
+const WELCOMED_KEY = 'papersync-welcomed';
+
 // A read-through view of the committed settings, so the engine always sees the
 // latest commit without being handed a new object.
 function committedView(read: () => PluginSettings): NoteCreatorConfig {
@@ -40,6 +46,16 @@ function committedView(read: () => PluginSettings): NoteCreatorConfig {
 
 export default class PaperSyncPlugin extends Plugin {
 	settings: PluginSettings = DEFAULT_SETTINGS;
+	private readonly store = new SettingsStore({
+		readFile: () => this.loadData(),
+		writeFile: (data) => this.saveData(data),
+		keepUnreadableFile: () => this.keepUnreadableFile(),
+		readDevice: () => this.app.loadLocalStorage(CONNECTION_KEY) as unknown,
+		writeDevice: (connection) => this.app.saveLocalStorage(CONNECTION_KEY, connection),
+		dailyNotes: () => getDailyNotesConfig(this.app),
+		isEditingTemplate: () => this.settingsTab?.isEditingTemplate ?? false,
+	});
+	private conflictAnnounced = false;
 	oauthManager: OAuthManager | null = null;
 	syncEngine: SyncEngine | null = null;
 	// What the sync engine reads. Settings edits land in `settings` on every
@@ -136,40 +152,7 @@ export default class PaperSyncPlugin extends Plugin {
 	}
 
 	async loadSettings(): Promise<void> {
-		const loaded: unknown = await this.loadData();
-		if (loaded && typeof loaded === 'object') {
-			const raw = loaded as Record<string, unknown>;
-			// The endpointOverrides seam is runtime-injected by E2E only — never honor a
-			// persisted copy across a plugin load. Stripping it here (in memory; no
-			// re-persist needed) makes a stale or tampered data.json self-heal instead of
-			// steering OAuth/Drive traffic at whatever host the file names.
-			delete raw.endpointOverrides;
-			// Same for the E2E-only companion grace override.
-			delete raw.companionGraceOverrideMs;
-			// The refresh token lives in Obsidian's secret storage, never data.json. The plugin is
-			// unpublished, so there is no token worth migrating — just discard any stray
-			// plaintext copy a pre-secret-storage dogfood build may have left behind (those
-			// devices reconnect once). The migrateSettings v3 step also strips it, but this
-			// explicit delete covers an already-v3 data.json that still carries the field.
-			// Remember whether a stray copy was present so we can scrub the plaintext from
-			// DISK below, not only from the in-memory settings.
-			const hadStrayToken = 'oauthRefreshToken' in raw;
-			delete raw.oauthRefreshToken;
-			const versionBefore = raw.settingsVersion;
-			// The v5 step maps the old Notes folder against core Daily notes.
-			const migrated = migrateSettings(raw, getDailyNotesConfig(this.app));
-			this.settings = sanitizeSettings(migrated);
-			// Re-persist on a version bump (existing behavior) OR when a stray plaintext
-			// token was present. The latter forces "discard" to overwrite data.json with
-			// this.settings (which no longer carries the field), so an already-v3 file whose
-			// version does not change still gets the plaintext scrubbed from disk, not just
-			// from memory.
-			if (versionBefore !== migrated.settingsVersion || hadStrayToken) {
-				await this.saveData(this.settings);
-			}
-		} else {
-			this.settings = { ...DEFAULT_SETTINGS };
-		}
+		this.settings = await this.store.load();
 		this.commitSettings();
 	}
 
@@ -179,12 +162,74 @@ export default class PaperSyncPlugin extends Plugin {
 	// note with a half-typed template or into a half-typed folder, then mark the
 	// scan synced for good.
 	commitSettings(): void {
-		this.committed = { ...this.settings };
+		this.committed = { ...this.settings, ...this.store.heldValues };
 		this.driveBackend?.reschedule();
 	}
 
 	async saveSettings(): Promise<void> {
-		await this.saveData(this.settings);
+		this.store.saveDevice(this.settings);
+		this.applyShared(await this.store.saveShared(this.settings));
+	}
+
+	// Obsidian calls this when data.json changed on disk: another computer's edit
+	// arrived with the vault. It repaints the settings tab itself afterwards.
+	async onExternalSettingsChange(): Promise<void> {
+		if (!this.store.hasSeenFile) {
+			await this.pickUpLateFile();
+			return;
+		}
+		this.applyShared(await this.store.mergeFile(this.settings));
+	}
+
+	// Values that came from another computer are finished edits: the engine uses them
+	// from the next scan on. Anything still being typed here stays uncommitted.
+	private applyShared(changed: Partial<SharedSettings>): void {
+		if (this.store.templateConflict && !this.conflictAnnounced) {
+			new Notice(STRINGS.NOTICE_TEMPLATE_CONFLICT, 0);
+			this.settingsTab?.showTemplateConflict();
+		}
+		this.conflictAnnounced = this.store.templateConflict;
+		if (Object.keys(changed).length === 0) {return;}
+		logger.info(`Settings changed on another computer: ${Object.keys(changed).join(', ')}`);
+		Object.assign(this.committed, changed);
+		this.driveBackend?.reschedule();
+		this.settingsTab?.update();
+	}
+
+	private async keepUnreadableFile(): Promise<void> {
+		const { adapter } = this.app.vault;
+		const from = `${this.manifest.dir ?? ''}/data.json`;
+		const to = `${this.manifest.dir ?? ''}/data.unreadable-${Date.now()}.json`;
+		await adapter.copy(from, to);
+		new Notice(STRINGS.NOTICE_SETTINGS_KEPT(to), 0);
+	}
+
+	get hasTemplateConflict(): boolean {
+		return this.store.templateConflict;
+	}
+
+	async resolveTemplateConflict(keep: 'mine' | 'other'): Promise<void> {
+		this.store.resolveTemplate(this.settings, keep);
+		await this.saveSettings();
+		this.commitSettings();
+	}
+
+	// The vault was set up on another computer, but this one was never connected.
+	get isNewComputer(): boolean {
+		return this.store.origin !== 'device' && this.settings.saveTo !== '';
+	}
+
+	// No data.json at startup, or one that could not be read: the vault was still
+	// syncing. Now that it is here, start as if it had been there from the beginning.
+	private async pickUpLateFile(): Promise<void> {
+		const settings = await this.store.load();
+		if (!this.store.hasSeenFile || this.unloaded) {return;}
+		logger.info('The settings file arrived');
+		this.settings = settings;
+		this.commitSettings();
+		if (settings.setupComplete) {
+			this.restoreConnection();
+		}
 	}
 
 	private async initAsync(): Promise<void> {
@@ -205,28 +250,65 @@ export default class PaperSyncPlugin extends Plugin {
 			}
 		});
 
+		if (this.store.file === 'unreadable') {
+			new Notice(STRINGS.NOTICE_SETTINGS_UNREADABLE, 0);
+		}
+		this.restoreConnection();
+	}
+
+	// Resumes this computer's connection, or opens Settings to make one.
+	private restoreConnection(): void {
 		if (this.settings.backendType === 'drive') {
 			const token = readSecret(this.app, OAUTH_TOKEN_SECRET_ID);
 			if (token) {
-				this.oauthManager.restoreFromToken(token);
+				this.oauthManager?.restoreFromToken(token);
 			}
+		}
+		if (this.store.origin === 'vault') {
+			this.checkInheritedConnection();
 		}
 
 		if (!this.settings.setupComplete) {
-			logger.info('First run detected, opening settings');
 			this.syncState.setStatus('idle');
-			this.firstRunTimeout = window.setTimeout(() => {
-				this.firstRunTimeout = null;
-				void this.openSettings();
-			}, 500);
+			if (this.shouldOpenSettings()) {
+				logger.info('First run detected, opening settings');
+				this.firstRunTimeout = window.setTimeout(() => {
+					this.firstRunTimeout = null;
+					void this.openSettings();
+				}, 500);
+			}
 			return;
 		}
 
-		if (this.settings.backendType === 'none' || (this.settings.backendType === 'drive' && !this.oauthManager.isAuthenticated)) {
+		if (this.settings.backendType === 'none' || (this.settings.backendType === 'drive' && !this.oauthManager?.isAuthenticated)) {
 			this.syncState.setStatus('error');
 		}
 
 		void this.startSync();
+	}
+
+	// data.json still holds a connection from 0.1.8 or older. It is this computer's when
+	// it works here, and then nothing is asked. A Drive sign-in that is not on this
+	// computer was made on another one. A folder that is not there may be on a drive
+	// that is unplugged, so it stays and is watched, but is not saved as ours yet.
+	private checkInheritedConnection(): void {
+		const { backendType, folderPath } = this.settings;
+		if (backendType === 'drive' && !this.oauthManager?.isAuthenticated) {
+			logger.info('The Google Drive connection in the vault was made on another computer');
+			this.store.dropConnection(this.settings);
+		} else if (backendType !== 'folder' || isExistingDirectory(folderPath)) {
+			this.store.confirmConnection(this.settings);
+		}
+	}
+
+	// A fresh install always. A computer that only shares the vault once: not everyone
+	// wants scans imported on both.
+	private shouldOpenSettings(): boolean {
+		if (this.store.file === 'unreadable') {return false;}
+		if (!this.isNewComputer) {return true;}
+		if (this.app.loadLocalStorage(WELCOMED_KEY)) {return false;}
+		this.app.saveLocalStorage(WELCOMED_KEY, true);
+		return true;
 	}
 
 	// Where scans go: the saved choice, or, until there is one, the best guess.
@@ -243,6 +325,10 @@ export default class PaperSyncPlugin extends Plugin {
 
 	// Saves the guess once sync starts (first setup, and after Reset settings).
 	async resolveScanDestination(): Promise<void> {
+		if (this.settings.saveTo) {return;}
+		// A guess must not replace a choice that another computer made and that only
+		// just arrived.
+		this.applyShared(await this.store.mergeFile(this.settings));
 		if (this.settings.saveTo) {return;}
 
 		const dest = this.scanDestination();
@@ -414,8 +500,10 @@ export default class PaperSyncPlugin extends Plugin {
 			this.settings.lastSyncTimestamp = snap.lastSyncTimestamp;
 			needsSave = true;
 		}
+		// This computer's own progress. data.json is not touched: writing it after every
+		// import used to undo edits made on another computer.
 		if (needsSave) {
-			void this.saveSettings();
+			this.store.saveDevice(this.settings);
 		}
 	}
 

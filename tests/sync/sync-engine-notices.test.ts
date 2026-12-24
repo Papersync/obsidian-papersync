@@ -201,4 +201,15 @@ describe('syncing notice counts only scans that will do work', () => {
 		expect(backend.markSynced).toHaveBeenCalledTimes(1);
 		engine.stop();
 	});
+
+	it('says nothing about scans another computer already imported', async () => {
+		const { backend, syncedIds, refs } = makeDrive();
+		refs.splice(0, 1);
+		refs.push({ id: 'fresh', jsonPath: 'jf', imagePath: 'if', createdTime: new Date(T0 + 5000).toISOString() });
+		syncedIds.add('newer').add('fresh');
+		const { engine } = engineFor(backend);
+		await engine.forceSyncNow({ quiet: true });
+		expect(notices).toEqual([]);
+		engine.stop();
+	});
 });

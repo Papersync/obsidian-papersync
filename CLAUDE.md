@@ -35,6 +35,7 @@ Full process and recovery: [RELEASING.md](RELEASING.md).
 
 - **BackendType:** `'drive' | 'folder' | 'none'` (was `'icloud'` before v2 migration)
 - **Settings migration:** `migrateSettings()` in `settings.ts` — version-based `if (version < N)` cascade
+- **Two homes for settings** (`settings-store.ts`): `data.json` travels with the vault and holds only what the user chose for their notes; the connection and the sync cursor stay on the computer (`app.saveLocalStorage`). `saveSettings()` writes only values changed here, so it never undoes an edit made on another computer. An import never writes `data.json`
 - **SyncBackend interface:** Both `DriveBackend` and `FolderBackend` implement `discoverUnsynced`, `fetchScan`, `fetchImage`, `markSynced`, `start`, `stop`
 - **Desktop only:** `isDesktopOnly: true` — no mobile support
 - **No local DB:** Sync state lives in cloud (ScanFile `synced` field) and vault (note presence)

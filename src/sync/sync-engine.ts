@@ -228,9 +228,14 @@ export class SyncEngine {
 			).length;
 
 			this.state.setStatus('syncing', remaining);
-			if (workCount > 0) {
+			// Said once a scan turns out to need work: on a second computer everything
+			// listed may have been imported by the first one already.
+			let announced = workCount === 0;
+			const announce = (): void => {
+				if (announced) {return;}
+				announced = true;
 				new Notice(STRINGS.NOTICE_SYNCING(workCount));
-			}
+			};
 
 			// The note each imported scan went into, in import order.
 			const addedTo: string[] = [];
@@ -279,6 +284,7 @@ export class SyncEngine {
 								logger.info(`Scan ${ref.id} already synced, skipping`);
 								return 'skipped';
 							}
+							announce();
 
 							const imageData = downloadImages ? await this.backend.fetchImage(ref) : null;
 							if (
@@ -310,6 +316,7 @@ export class SyncEngine {
 								this.pendingNetwork.delete(ref.id);
 								return 'skipped';
 							}
+							announce();
 							throw err;
 						}
 					}, (error) => {

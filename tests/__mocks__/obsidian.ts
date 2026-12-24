@@ -50,7 +50,29 @@ export class SecretStorage {
 
 export const Keymap = { isModEvent: (event?: MouseEvent) => event?.metaKey === true };
 
-export class Plugin {}
+// Obsidian keeps these per vault on the device (localStorage).
+export function deviceStorage(values: Record<string, unknown> = {}): {
+	loadLocalStorage: (key: string) => unknown;
+	saveLocalStorage: (key: string, value: unknown) => void;
+	device: Record<string, unknown>;
+} {
+	return {
+		device: values,
+		loadLocalStorage: (key) => (values[key] === undefined ? null : JSON.parse(JSON.stringify(values[key]))),
+		saveLocalStorage: (key, value) => {
+			if (value) { values[key] = JSON.parse(JSON.stringify(value)); } else { delete values[key]; }
+		},
+	};
+}
+
+export class Plugin {
+	app: unknown;
+	constructor(app?: object, public manifest?: unknown) {
+		this.app = { ...deviceStorage(), ...app };
+	}
+	loadData(): Promise<unknown> { return Promise.resolve(null); }
+	saveData(): Promise<void> { return Promise.resolve(); }
+}
 export class PluginSettingTab {}
 
 // Minimal Modal stand-in: enough for a subclass to be defined and constructed.

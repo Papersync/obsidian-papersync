@@ -59,4 +59,8 @@ describe('STRINGS template functions', () => {
 	it('says the same about an empty source in Settings and after Sync now', () => {
 		expect(STRINGS.NOTICE_SOURCE_EMPTY('folder_no_scans')).toBe(`Papersync: ${STRINGS.SETTINGS_SOURCE_EMPTY('folder_no_scans')}`);
 	});
+
+	it('names the folder a second computer cannot find', () => {
+		expect(STRINGS.SETTINGS_NEW_COMPUTER_FOLDER_DESC('Papersync')).toContain('the folder "Papersync" on this computer');
+	});
 });

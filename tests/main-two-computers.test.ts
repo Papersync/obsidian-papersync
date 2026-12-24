@@ -1,0 +1,259 @@
+// The plugin on a computer that shares its vault with another one: what it does at
+// startup, and when the settings file changes underneath it.
+import * as obsidian from 'obsidian';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import PaperSyncPlugin from '@/main';
+import { DEFAULT_SETTINGS } from '@/settings';
+import { OAUTH_TOKEN_SECRET_ID } from '@/config';
+import { STRINGS } from '@/utils/strings';
+import { SecretStorage, deviceStorage } from './__mocks__/obsidian';
+
+const CONNECTION = 'papersync-connection';
+const SHARED = { settingsVersion: 5, saveTo: 'custom', customFolder: 'Journal', customFileName: 'YYYY-MM-DD', templateString: 'FROM THE VAULT' };
+
+type Internals = {
+	initAsync(): Promise<void>;
+	openSettings: jest.Mock;
+	onSyncStateChanged(snapshot: unknown): void;
+};
+
+function boot(file: unknown, device: Record<string, unknown> = {}, token = ''): {
+	plugin: PaperSyncPlugin & Internals;
+	device: Record<string, unknown>;
+	disk: { file: unknown; writes: number };
+	startSync: jest.Mock;
+	copy: jest.Mock;
+} {
+	const disk = { file, writes: 0 };
+	const secrets = new SecretStorage();
+	if (token) { secrets.setSecret(OAUTH_TOKEN_SECRET_ID, token); }
+	const copy = jest.fn().mockResolvedValue(undefined);
+	const app = {
+		...deviceStorage(device),
+		secretStorage: secrets,
+		internalPlugins: { getPluginById: () => null },
+		vault: { adapter: { copy } },
+	};
+	const plugin = new PaperSyncPlugin(app as never, { id: 'papersync', dir: 'plugins/papersync' } as never) as PaperSyncPlugin & Internals;
+	Object.assign(plugin, {
+		loadData: () => Promise.resolve(disk.file),
+		saveData: (data: unknown) => { disk.file = data; disk.writes++; return Promise.resolve(); },
+		openSettings: jest.fn(),
+	});
+	const startSync = jest.fn().mockResolvedValue(undefined);
+	plugin.startSync = startSync;
+	return { plugin, device, disk, startSync, copy };
+}
+
+async function start(plugin: PaperSyncPlugin & Internals): Promise<void> {
+	await plugin.loadSettings();
+	await plugin.initAsync();
+	jest.advanceTimersByTime(600);
+}
+
+let dir: string;
+let notices: string[];
+beforeEach(() => {
+	jest.useFakeTimers();
+	dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papersync-two-'));
+	notices = [];
+	jest.spyOn(obsidian, 'Notice').mockImplementation(function (message: string) { notices.push(message); } as never);
+});
+afterEach(() => {
+	fs.rmSync(dir, { recursive: true, force: true });
+	jest.useRealTimers();
+	jest.restoreAllMocks();
+});
+
+const from018 = (connection: object): object => ({ ...DEFAULT_SETTINGS, ...SHARED, setupComplete: true, ...connection });
+
+describe('starting after an upgrade from 0.1.8', () => {
+	it('a working folder keeps syncing, nothing is asked and the file is not rewritten', async () => {
+		const { plugin, device, disk, startSync } = boot(from018({ backendType: 'folder', folderPath: dir }));
+		await start(plugin);
+
+		expect(startSync).toHaveBeenCalledTimes(1);
+		expect(plugin.openSettings).not.toHaveBeenCalled();
+		expect(plugin.isNewComputer).toBe(false);
+		expect(device[CONNECTION]).toMatchObject({ backendType: 'folder', folderPath: dir });
+		expect(disk.writes).toBe(0);
+		expect(notices).toEqual([]);
+	});
+
+	it('a working Google Drive keeps syncing from where it was', async () => {
+		const lastSyncTimestamp = '2026-12-01T10:00:00.000Z';
+		const { plugin, device, startSync } = boot(from018({ backendType: 'drive', lastSyncTimestamp }), {}, 'token');
+		await start(plugin);
+
+		expect(startSync).toHaveBeenCalledTimes(1);
+		expect(plugin.openSettings).not.toHaveBeenCalled();
+		expect(device[CONNECTION]).toMatchObject({ backendType: 'drive', lastSyncTimestamp });
+	});
+
+	it('a folder on an unplugged drive is still watched, and becomes this computer\'s once it syncs', async () => {
+		const { plugin, device, startSync } = boot(from018({ backendType: 'folder', folderPath: path.join(dir, 'unplugged') }));
+		await start(plugin);
+		expect(startSync).toHaveBeenCalledTimes(1);
+		expect(plugin.isNewComputer).toBe(true);
+		expect(device[CONNECTION]).toBeUndefined();
+
+		plugin.onSyncStateChanged({ status: 'synced', lastSyncCompletedAt: 7, lastSyncTimestamp: '', lastError: null });
+		expect(device[CONNECTION]).toMatchObject({ folderPath: path.join(dir, 'unplugged'), lastSyncAt: 7 });
+		expect(plugin.isNewComputer).toBe(false);
+	});
+});
+
+describe('the second computer', () => {
+	it('is not signed in to the Drive of the first: asks to connect, without an error, and only once', async () => {
+		const device = {};
+		const file = from018({ backendType: 'drive' });
+		const first = boot(file, device);
+		await start(first.plugin);
+		expect(first.startSync).not.toHaveBeenCalled();
+		expect(first.plugin.isNewComputer).toBe(true);
+		expect(first.plugin.openSettings).toHaveBeenCalledTimes(1);
+		expect(first.plugin.syncState.status).toBe('idle');
+		expect(first.plugin.settings.templateString).toBe('FROM THE VAULT');
+		expect(first.disk.writes).toBe(0);
+
+		const again = boot(file, device);
+		await start(again.plugin);
+		expect(again.plugin.openSettings).not.toHaveBeenCalled();
+	});
+
+	it('a vault set up with this version carries no connection at all', async () => {
+		const { plugin } = boot({ ...SHARED });
+		await start(plugin);
+		expect(plugin.isNewComputer).toBe(true);
+		expect(plugin.settings).toMatchObject({ ...SHARED, setupComplete: false });
+	});
+
+	it('is not called new after storage was changed on purpose', async () => {
+		const { plugin } = boot({ ...SHARED }, { [CONNECTION]: { setupComplete: false, backendType: 'none' } });
+		await start(plugin);
+		expect(plugin.isNewComputer).toBe(false);
+		expect(plugin.openSettings).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe('settings edited on another computer while Obsidian runs', () => {
+	it('the next import uses them', async () => {
+		const { plugin, disk } = boot(from018({ backendType: 'folder', folderPath: dir }));
+		await start(plugin);
+		disk.file = { ...(disk.file as object), templateString: 'EDITED ELSEWHERE' };
+
+		await plugin.onExternalSettingsChange();
+
+		expect(plugin.engineConfig.templateString).toBe('EDITED ELSEWHERE');
+		expect(disk.writes).toBe(0);
+	});
+
+	it('does not commit what is still being typed here', async () => {
+		const { plugin, disk } = boot(from018({ backendType: 'folder', folderPath: dir }));
+		await start(plugin);
+		plugin.settings.customFolder = 'Jour';
+		disk.file = { ...(disk.file as object), attachmentsFolder: 'Photos' };
+
+		await plugin.onExternalSettingsChange();
+
+		expect(plugin.engineConfig.attachmentsFolder).toBe('Photos');
+		expect(plugin.engineConfig.customFolder).toBe('Journal');
+	});
+
+	it('asks which template to keep when both were edited, and says it once', async () => {
+		const { plugin, disk } = boot(from018({ backendType: 'folder', folderPath: dir }));
+		await start(plugin);
+		const tab = { isEditingTemplate: true, showTemplateConflict: jest.fn(), update: jest.fn() };
+		Object.assign(plugin, { settingsTab: tab });
+		plugin.settings.templateString = 'TYPED HERE';
+		await plugin.saveSettings();
+		disk.file = { ...(disk.file as object), templateString: 'EDITED ELSEWHERE' };
+
+		await plugin.onExternalSettingsChange();
+		await plugin.onExternalSettingsChange();
+		plugin.commitSettings();
+
+		expect(notices).toEqual([STRINGS.NOTICE_TEMPLATE_CONFLICT]);
+		expect(tab.showTemplateConflict).toHaveBeenCalledTimes(1);
+		expect(plugin.hasTemplateConflict).toBe(true);
+		expect(plugin.engineConfig.templateString).toBe('EDITED ELSEWHERE');
+
+		await plugin.resolveTemplateConflict('mine');
+		expect(plugin.engineConfig.templateString).toBe('TYPED HERE');
+		expect(disk.file).toMatchObject({ templateString: 'TYPED HERE' });
+		expect(plugin.hasTemplateConflict).toBe(false);
+	});
+
+	it('first setup does not guess where scans go when another computer just said it', async () => {
+		const { plugin, disk } = boot({ settingsVersion: 5 });
+		await start(plugin);
+		disk.file = { ...SHARED };
+		await plugin.resolveScanDestination();
+		expect(plugin.settings).toMatchObject({ saveTo: 'custom', customFolder: 'Journal' });
+		expect(disk.writes).toBe(0);
+	});
+});
+
+describe('a settings file that is not there yet', () => {
+	it('picks it up when the vault has synced, and resumes this computer\'s connection', async () => {
+		const { plugin, disk, startSync } = boot(null, { [CONNECTION]: { setupComplete: true, backendType: 'folder', folderPath: dir } });
+		await start(plugin);
+		expect(startSync).not.toHaveBeenCalled();
+
+		disk.file = { ...SHARED };
+		await plugin.onExternalSettingsChange();
+
+		expect(plugin.settings).toMatchObject({ ...SHARED, folderPath: dir });
+		expect(plugin.engineConfig.templateString).toBe('FROM THE VAULT');
+		expect(startSync).toHaveBeenCalledTimes(1);
+		await plugin.onExternalSettingsChange();
+		expect(startSync).toHaveBeenCalledTimes(1);
+	});
+
+	it('a vault without a connection for this computer only stops waiting', async () => {
+		const { plugin, disk, startSync } = boot(null);
+		await start(plugin);
+		disk.file = { ...SHARED };
+		await plugin.onExternalSettingsChange();
+		expect(startSync).not.toHaveBeenCalled();
+		expect(plugin.isNewComputer).toBe(true);
+	});
+
+	it('once this computer wrote the file itself, a change to it is an ordinary edit', async () => {
+		const { plugin, disk, startSync } = boot(null);
+		await start(plugin);
+		plugin.settings.customFolder = 'Mine';
+		await plugin.saveSettings();
+		disk.file = { ...(disk.file as object), templateString: 'EDITED ELSEWHERE' };
+		await plugin.onExternalSettingsChange();
+		expect(plugin.settings).toMatchObject({ customFolder: 'Mine', templateString: 'EDITED ELSEWHERE' });
+		expect(startSync).not.toHaveBeenCalled();
+	});
+
+	it('says that an unreadable file is in the way, imports nothing, and keeps a copy before replacing it', async () => {
+		const { plugin, startSync, copy, disk } = boot(undefined, { [CONNECTION]: { setupComplete: true, backendType: 'folder', folderPath: dir } });
+		await start(plugin);
+		expect(notices).toEqual([STRINGS.NOTICE_SETTINGS_UNREADABLE]);
+		expect(plugin.openSettings).not.toHaveBeenCalled();
+		await plugin.onExternalSettingsChange();
+		expect(startSync).not.toHaveBeenCalled();
+		expect(notices).toHaveLength(1);
+
+		plugin.settings.customFolder = 'Diary';
+		await plugin.saveSettings();
+		expect(copy).toHaveBeenCalledWith('plugins/papersync/data.json', expect.stringMatching(/^plugins\/papersync\/data\.unreadable-\d+\.json$/));
+		expect(notices[1]).toContain('The old one is kept as');
+		expect(disk.file).toMatchObject({ customFolder: 'Diary' });
+	});
+
+	it('does nothing with a file that arrives after the plugin was unloaded', async () => {
+		const { plugin, disk, startSync } = boot(null, { [CONNECTION]: { setupComplete: true, backendType: 'folder', folderPath: dir } });
+		await start(plugin);
+		plugin.onunload();
+		disk.file = { ...SHARED };
+		await plugin.onExternalSettingsChange();
+		expect(startSync).not.toHaveBeenCalled();
+	});
+});

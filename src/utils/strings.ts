@@ -26,6 +26,9 @@ export const STRINGS = {
 	NOTICE_ADDED_TO_NOTES: (scans: number, notes: number) => `Papersync: added ${scans} scans to ${notes} notes. `,
 	NOTICE_OPEN_LAST_NOTE: 'Open the last one',
 	NOTICE_NOTE_GONE: (name: string) => `Papersync: the note "${name}" was moved or deleted`,
+	NOTICE_TEMPLATE_CONFLICT: 'Papersync: your note template was changed on another computer while you edited it here. Choose which one to keep in the Papersync settings.',
+	NOTICE_SETTINGS_UNREADABLE: "Papersync can't read its settings file. The vault may still be syncing. Nothing is imported until the file can be read or you connect your scans again.",
+	NOTICE_SETTINGS_KEPT: (path: string) => `Papersync's settings file could not be read, so it was replaced. The old one is kept as ${path}`,
 	NOTICE_NOTHING_NEW: 'Papersync: all synced, nothing new',
 	NOTICE_SOURCE_EMPTY: (empty: EmptySource) => `Papersync: ${SOURCE_EMPTY[empty]}`,
 	NOTICE_NOTHING_NEW_SKIPPED: (count: number) => `Papersync: nothing new. ${count} scan ${count === 1 ? "file can't" : "files can't"} be imported`,
@@ -60,6 +63,11 @@ export const STRINGS = {
 	SETTINGS_CONNECT_DESC: 'Pick the place the Papersync app saves to. Scans already waiting there are imported as soon as you connect.',
 	SETTINGS_SOURCE_EMPTY: (empty: EmptySource) => SOURCE_EMPTY[empty],
 	SETTINGS_GOOGLE_DRIVE: (email: string | null) => email === null ? '✓ Google Drive' : `✓ Google Drive (${email})`,
+	SETTINGS_NEW_COMPUTER_TITLE: 'Connect this computer',
+	SETTINGS_NEW_COMPUTER_DESC: 'Your template and where scans go came with the vault. Choose where this computer finds your scans. Scans already waiting there are imported as soon as you connect.',
+	SETTINGS_NEW_COMPUTER_FOLDER_DESC: (name: string) => `Papersync can't find the folder "${name}" on this computer. Choose where this computer finds your scans, or reconnect the drive they are on. Your other computers stay as they are.`,
+	SETTINGS_TEMPLATE_CONFLICT_TITLE: 'This template was also changed on another computer',
+	SETTINGS_TEMPLATE_CONFLICT_DESC: 'Nothing was replaced. Scans use the other one until you choose.',
 	SETTINGS_CONNECTED: 'Connected to Google Drive',
 	// Google sent the user back with an error (Cancel, Deny, a blocked account).
 	OAUTH_SIGN_IN_ENDED: (error: string) =>

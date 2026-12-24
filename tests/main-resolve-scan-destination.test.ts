@@ -17,7 +17,6 @@ function makePlugin(dailyNotes: unknown, periodic: unknown = null, saveTo: SaveT
 		},
 	};
 	const plugin = new PaperSyncPlugin(app as never, {} as never) as ResolvablePlugin;
-	plugin.app = app as never; // the obsidian mock's Plugin does not keep its constructor args
 	plugin.saveData = jest.fn().mockResolvedValue(undefined);
 	plugin.settings = { ...DEFAULT_SETTINGS, saveTo };
 	return plugin;

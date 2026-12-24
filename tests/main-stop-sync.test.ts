@@ -8,7 +8,6 @@ type TestPlugin = PaperSyncPlugin & { saveData: jest.Mock };
 function makePlugin(): TestPlugin {
 	const app = { internalPlugins: { getPluginById: () => null } };
 	const plugin = new PaperSyncPlugin(app as never, {} as never) as TestPlugin;
-	plugin.app = app as never;
 	plugin.saveData = jest.fn().mockResolvedValue(undefined);
 	plugin.settings = { ...DEFAULT_SETTINGS, backendType: 'folder', folderPath: '/nonexistent-papersync-test', setupComplete: true };
 	return plugin;
@@ -28,7 +27,8 @@ describe('PaperSyncPlugin sync lifecycle', () => {
 		const plugin = makePlugin();
 		let release!: () => void;
 		plugin.saveData.mockImplementation(() => new Promise<void>((resolve) => { release = resolve; }));
-		const starting = plugin.startSync(); // waits on the first-run Notes folder save
+		const starting = plugin.startSync(); // waits on the first save of where scans go
+		while (plugin.saveData.mock.calls.length === 0) { await Promise.resolve(); }
 		plugin.onunload();
 		release();
 		await starting;

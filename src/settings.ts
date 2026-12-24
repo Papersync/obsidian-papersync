@@ -193,6 +193,8 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 	private shownLoss: string | null = null;
 	private previewComponent: Component | null = null;
 	private previewDebounce: number | null = null;
+	private editingTemplate = false;
+	private updateWhenLeft = false;
 	// The Save scans to row's live parts, while that row is rendered.
 	private destinationUI: {
 		descText: HTMLElement;
@@ -213,7 +215,31 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 			this.plugin.commitSettings();
 		};
 		plugin.registerDomEvent(this.containerEl, 'change', commit);
-		plugin.registerDomEvent(this.containerEl, 'focusout', commit);
+		plugin.registerDomEvent(this.containerEl, 'focusout', () => {
+			commit();
+			if (this.updateWhenLeft) {
+				// After the focus has moved, so the field being entered is not replaced.
+				window.setTimeout(() => {
+					if (this.updateWhenLeft) {this.update();}
+				}, 0);
+			}
+		});
+	}
+
+	// Typed in the template editor since Settings opened (or since a conflict was
+	// settled): an edit arriving from another computer must not replace it unasked.
+	get isEditingTemplate(): boolean {
+		return this.editingTemplate;
+	}
+
+	// Repaints every row. Obsidian calls it too, when data.json changed on disk, which
+	// can be at any moment: never under a text field the user is typing in.
+	update(): void {
+		const active = this.containerEl.doc.activeElement;
+		const typing = active !== null && this.containerEl.contains(active)
+			&& active.matches('textarea, input[type="text"], input:not([type])');
+		this.updateWhenLeft = typing;
+		if (!typing) {super.update();}
 	}
 
 	updateSyncState(): void {
@@ -307,7 +333,14 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 	// re-rendered. For a change that only flips which rows show, use
 	// swapFolderState() instead.
 	private refresh(): void {
-		this.update();
+		this.updateWhenLeft = false;
+		super.update();
+	}
+
+	// The template changed on disk while it is being edited here: show the choice
+	// without repainting the editor.
+	showTemplateConflict(): void {
+		this.refreshDomState();
 	}
 
 	// Swap the picker and the connected row after the folder went missing or came
@@ -392,6 +425,8 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 
 	// Tear down the template preview's render component when the tab closes.
 	hide(): void {
+		this.editingTemplate = false;
+		this.updateWhenLeft = false;
 		// Closed: state updates must not re-render into (or write into) a hidden tab.
 		this.syncButton = null;
 		this.syncDesc = null;
@@ -624,6 +659,7 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 		};
 
 		textarea.addEventListener('input', () => {
+			this.editingTemplate = true;
 			this.plugin.settings.templateString = textarea.value;
 			if (this.previewDebounce !== null) {
 				window.clearTimeout(this.previewDebounce);
@@ -780,6 +816,13 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 			},
 			render: (setting) => {
 				setting.setClass('papersync-folder-missing');
+				// The folder came from another computer (or its drive is unplugged): it is
+				// not this computer's folder that went missing.
+				if (this.plugin.isNewComputer) {
+					setting.setName(STRINGS.SETTINGS_NEW_COMPUTER_TITLE);
+					setting.setDesc(STRINGS.SETTINGS_NEW_COMPUTER_FOLDER_DESC(this.getMissingFolderName()));
+					return;
+				}
 				setting.setName(STRINGS.SETTINGS_FOLDER_MISSING_TITLE(this.getMissingFolderName()));
 				setting.setDesc(STRINGS.SETTINGS_FOLDER_MISSING_DESC);
 			},
@@ -934,6 +977,10 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 			visible: () => this.isChoosingStorage(),
 			render: (setting) => {
 				setting.setClass('papersync-connect-intro');
+				if (this.plugin.isNewComputer) {
+					setting.setName(STRINGS.SETTINGS_NEW_COMPUTER_TITLE);
+					setting.setDesc(STRINGS.SETTINGS_NEW_COMPUTER_DESC);
+				}
 			},
 		});
 
@@ -1026,6 +1073,23 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 
 	private templateDefinitions(): SettingDefinition[] {
 		return [
+			{
+				name: STRINGS.SETTINGS_TEMPLATE_CONFLICT_TITLE,
+				desc: STRINGS.SETTINGS_TEMPLATE_CONFLICT_DESC,
+				searchable: false,
+				visible: () => this.plugin.hasTemplateConflict,
+				render: (setting) => {
+					setting.setClass('papersync-warning-row');
+					setting.setClass('papersync-template-conflict');
+					const pick = (keep: 'mine' | 'other') => asyncHandler(async () => {
+						await this.plugin.resolveTemplateConflict(keep);
+						this.editingTemplate = false;
+						this.refresh();
+					});
+					setting.addButton((button) => button.setButtonText('Keep this one').onClick(pick('mine')));
+					setting.addButton((button) => button.setButtonText('Use the other one').onClick(pick('other')));
+				},
+			},
 			{
 				name: 'Note template',
 				desc: 'Template for synced notes, with a live preview of a sample scan.',
