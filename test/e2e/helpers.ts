@@ -423,7 +423,8 @@ export function isoStamp(): string {
 
 // Click Browse in the open Settings and pick `dir`. The system folder dialog cannot
 // be driven, so only the dialog is replaced; the rest is the plugin's own path.
-export async function browseToFolder(dir: string): Promise<void> {
+// `connected`: the folder the plugin should end up with, when that is another one.
+export async function browseToFolder(dir: string, connected = dir): Promise<void> {
 	await switchToMainWindow();
 	await browser.execute((picked: string) => {
 		const w = window as unknown as { require: (mod: string) => unknown; __psRealRequire?: (mod: string) => unknown };
@@ -440,7 +441,7 @@ export async function browseToFolder(dir: string): Promise<void> {
 		await browser.waitUntil(async () => browser.execute((picked: string) => {
 			const ps = (window as unknown as { app: { plugins: { plugins: Record<string, { syncEngine: unknown; settings: { folderPath: string } }> } } }).app.plugins.plugins;
 			return !!ps['papersync']?.syncEngine && ps['papersync'].settings.folderPath === picked;
-		}, dir), { timeout: 10_000, interval: 100, timeoutMsg: `Browse never connected ${dir}` });
+		}, connected), { timeout: 10_000, interval: 100, timeoutMsg: `Browse never connected ${connected}` });
 	} finally {
 		await switchToMainWindow();
 		await browser.execute(() => {

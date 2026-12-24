@@ -1,6 +1,6 @@
 import { Notice, Plugin, requireApiVersion } from 'obsidian';
 import { DEFAULT_SETTINGS, PaperSyncSettingTab } from '@/settings';
-import type { PluginSettings } from '@/settings';
+import type { PluginSettings, RuledSetting } from '@/settings';
 import { SettingsStore } from '@/settings-store';
 import type { FileResult } from '@/settings-store';
 import { setDebugLogging, logger } from '@/utils/logger';
@@ -222,6 +222,11 @@ export default class PaperSyncPlugin extends Plugin {
 		this.checkTemplate();
 		// Nothing waits for its photo any more: the text goes in now, not at the next look.
 		if (savedPhotos && !this.committed.downloadImages) {void this.syncEngine?.forceSyncNow({ quiet: true });}
+	}
+
+	/** What is being typed cannot be used: back to the last finished value. */
+	undoEdit(key: RuledSetting): void {
+		Object.assign(this.settings, { [key]: this.committed[key] });
 	}
 
 	/** Of the template imports use: a field that was just cleared is not finished yet. */
