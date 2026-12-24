@@ -47,6 +47,29 @@ function hasLegacyMarker(content: string, scanId: string): boolean {
 // where it renders as it does when appended under an earlier scan.
 const FRONTMATTER_FENCE = /^---[ \t]*(?:\r?\n|$)/;
 
+// Whether the note has this text in it, on lines of its own.
+function holdsLines(content: string, text: string): boolean {
+	return `\n${content}\n`.includes(`\n${text.trim()}\n`);
+}
+
+// Ticking a task is what people do with a scanned list, so a task counts as the same
+// line whatever its box holds, with or without the date the Tasks plugin adds.
+const TASK_BOX = /^((?:[ \t]*>)*[ \t]*(?:[-*+]|\d+[.)])[ \t]+\[).(?=\])/;
+const TASK_DONE_DATE = / ✅ \d{4}-\d{2}-\d{2}$/;
+
+// The line without what ticking its task changes. Below an open divider "---" is written as "***".
+function comparable(line: string): string {
+	if (/^(?:---|\*\*\*)[ \t]*$/.test(line)) {return '---';}
+	return line.replace(TASK_BOX, '$1 ').replace(TASK_DONE_DATE, '');
+}
+
+// Whether more than half of a scan's own lines are in the note, tasks ticked or not.
+function holdsMostOf(content: string, markdown: string): boolean {
+	const inNote = new Set(content.split('\n').map(comparable));
+	const own = neutralizeMarkdown(markdown).split('\n').filter((line) => line.trim() !== '').map(comparable);
+	return own.filter((line) => inNote.has(line)).length * 2 > own.length;
+}
+
 // The user's note opens with a "---" that nothing closes: a divider. A "---" line of ours
 // further down would close it and turn everything between into properties. "***" is the
 // same line on screen.
@@ -68,6 +91,8 @@ export interface ImportedNote {
 	note: TFile;
 	// False when the note already held this scan, so nothing was written.
 	added: boolean;
+	// Where its photo was saved, when it was.
+	photo?: string;
 }
 
 export class NoteCreator {
@@ -87,13 +112,18 @@ export class NoteCreator {
 	/**
 	 * Nothing is written into a note, and no note is made, before the photo is in the vault.
 	 *
-	 * `photo`: its bytes, or null for a scan that goes in without one: photos are not saved,
-	 * the file names none, or the user said so.
+	 * `photo`: its bytes, the vault path of one that is saved already, or null for a scan
+	 * that goes in without one: photos are not saved, the file names none, or the user said so.
+	 *
+	 * `again`: the scan was written a moment ago and its name is gone from the vault. Its
+	 * text can still be there, in a note whose properties can't be written or had the name
+	 * taken out: then nothing is added.
 	 */
 	async createOrAppend(
 		scanFile: ScanFile,
-		photo: ArrayBuffer | null,
-		scanId: string
+		photo: ArrayBuffer | string | null,
+		scanId: string,
+		again = false
 	): Promise<ImportedNote> {
 		// One set of values for the whole scan, even if Settings commits an edit
 		// while this note is being written.
@@ -109,7 +139,7 @@ export class NoteCreator {
 		const target = found instanceof TFile ? found : null;
 		if (target) {
 			const listed: unknown = this.app.metadataCache.getFileCache(target)?.frontmatter?.[SCANS_PROPERTY];
-			if (listedIds(listed).includes(scanId)) {
+			if (!again && listedIds(listed).includes(scanId)) {
 				logger.info(`Scan ${scanId} is already listed in ${target.path}, not appending it again`);
 				return { note: target, added: false };
 			}
@@ -119,9 +149,13 @@ export class NoteCreator {
 		// no embed (stripped below).
 		let imagePath = '';
 		if (photo !== null) {
-			const folder = this.photoFolders.get(scanId) ?? await this.resolveAttachmentsFolder(config.attachmentsFolder, scanId, target?.path ?? notePath);
-			this.photoFolders.set(scanId, folder);
-			imagePath = await saveImageToVault(this.vault, photo, folder, scanId);
+			if (typeof photo === 'string') {
+				imagePath = photo;
+			} else {
+				const folder = this.photoFolders.get(scanId) ?? await this.resolveAttachmentsFolder(config.attachmentsFolder, scanId, target?.path ?? notePath);
+				this.photoFolders.set(scanId, folder);
+				imagePath = await saveImageToVault(this.vault, photo, folder, scanId);
+			}
 		}
 
 		// Ensure the FULL parent path: the file name itself can contain '/' (e.g. a
@@ -152,7 +186,7 @@ export class NoteCreator {
 			this.photoFolders.delete(scanId);
 			logger.info(`Created new note ${notePath} for scan ${scanId}`);
 			await list(created, '');
-			return { note: created, added: true };
+			return { note: created, added: true, photo: imagePath };
 		}
 
 		// Obsidian can have been closed after the text of this scan was written and before its
@@ -162,7 +196,9 @@ export class NoteCreator {
 		const mayBeCutShort = !this.writtenTo.has(target) && target.stat.mtime >= createdDate.getTime();
 		const isThere = (content: string): boolean => {
 			const texts = [true, false].flatMap((below) => [render(below), render(below, '')]).map((text) => besideOpenDivider(content, text).trim());
-			return mayBeCutShort && texts.some((text) => `\n${content.trimEnd()}`.endsWith(`\n${text}`));
+			if (!again) {return mayBeCutShort && texts.some((text) => `\n${content.trimEnd()}`.endsWith(`\n${text}`));}
+			return texts.some((text) => holdsLines(content, text))
+				|| (noteProperties(content) === null && holdsMostOf(content, scanFile.markdown));
 		};
 
 		// vault.process is an atomic read-modify-write that goes through Obsidian's
@@ -186,7 +222,13 @@ export class NoteCreator {
 		this.photoFolders.delete(scanId);
 		if (!listed) {await list(target, content);}
 		logger.info(added ? `Appended scan ${scanId} to ${target.path}` : `Scan ${scanId} is already in ${target.path}, not appending it again`);
-		return { note: target, added };
+		return { note: target, added, photo: imagePath };
+	}
+
+	/** Whether the note lists the scan; null when its properties can't tell. */
+	async lists(file: TFile, scanId: string): Promise<boolean | null> {
+		const properties = noteProperties(await this.vault.read(file));
+		return properties && listedIds(properties[SCANS_PROPERTY]).includes(scanId);
 	}
 
 	private contextFor(scanFile: ScanFile, daily: DailyNotesConfig, imagePath: string, belowText: boolean): TemplateContext {

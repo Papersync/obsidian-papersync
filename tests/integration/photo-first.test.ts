@@ -5,7 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as obsidian from 'obsidian';
 import { FolderBackend } from '@/sync/folder-backend';
-import { SyncEngine } from '@/sync/sync-engine';
+import { LOOK_AFTER_MS, SyncEngine } from '@/sync/sync-engine';
 import { SyncState } from '@/sync/sync-state';
 import type { ScanListing, ScanReference, SyncBackend } from '@/sync/sync-backend';
 import type { ScanFile } from '@/validation/scan-file-schema';
@@ -271,10 +271,22 @@ describe('Add without photo', () => {
 
 		// Its look afterwards, and a photo that comes after all, change nothing.
 		photoArrives();
-		await wait(10_000);
+		await wait(LOOK_AFTER_MS);
 		await sync();
 		expect(vault.text.get(NOTE)).toBe(note);
 		expect(vault.binary.size).toBe(0);
+	});
+
+	it('one that is written over by another plugin comes back as it was, without a photo', async () => {
+		writeText();
+		const { engine, sync } = computer();
+		await sync();
+		await wait(60_000);
+		await settle(engine.addWithoutPhoto());
+		vault.text.set(NOTE, 'Mine\n');
+		await wait(LOOK_AFTER_MS);
+		expect(vault.text.get(NOTE)).toContain('Text of scan');
+		expect(vault.text.get(NOTE)).not.toContain('Source');
 	});
 
 	it('a photo that came in the meantime is taken along', async () => {
