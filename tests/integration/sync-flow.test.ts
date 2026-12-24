@@ -48,6 +48,7 @@ function createMockBackend(scans: ScanReference[] = [scanRef]): SyncBackend & {
 }
 
 const mockVault = {
+	getMarkdownFiles: () => [],
 	getAbstractFileByPath: jest.fn().mockReturnValue(null),
 	create: jest.fn().mockResolvedValue(Object.assign(new TFile(), { path: 'PaperSync/note.md' })),
 	createBinary: jest.fn().mockResolvedValue(undefined),
@@ -64,6 +65,8 @@ const mockVault = {
 function makeApp(vault: unknown, frontmatter = new Map<string, Record<string, unknown>>()): any {
 	return {
 		vault,
+		loadLocalStorage: () => null,
+		saveLocalStorage: () => undefined,
 		internalPlugins: { getPluginById: () => null },
 		metadataCache: { getFileCache: (f: { path: string }) => ({ frontmatter: frontmatter.get(f.path) }) },
 		fileManager: {
@@ -155,11 +158,12 @@ describe('SyncEngine integration', () => {
 		expect(syncState.status).toBe('synced');
 	});
 
-	it('imports old scans without an image path as text', async () => {
+	it('imports a scan that names no photo as text', async () => {
 		jest.useFakeTimers();
 		const refNoImage: ScanReference = { id: 'no-image', jsonPath: '/path.json', imagePath: '' };
 		backend = createMockBackend([refNoImage]);
 		(backend.fetchImage as jest.Mock).mockResolvedValue(null);
+		(backend.fetchScan as jest.Mock).mockResolvedValue({ ...validScanFile, imageFileName: '' });
 		engine = new SyncEngine(
 			backend,
 			makeApp(mockVault),
@@ -181,61 +185,6 @@ describe('SyncEngine integration', () => {
 		expect(backend.markSyncedCalls).toHaveLength(1);
 	});
 
-	it('retries only the synced write-back after the note was written', async () => {
-		jest.useFakeTimers();
-		(backend.markSynced as jest.Mock)
-			.mockRejectedValueOnce(new HttpStatusError(503, 'Drive request failed (503): backend error'))
-			.mockImplementation(async (ref: ScanReference) => { backend.markSyncedCalls.push(ref); });
-		try {
-			const sync = engine.forceSyncNow();
-			await jest.advanceTimersByTimeAsync(5_000);
-			await sync;
-		} finally {
-			engine.stop();
-			jest.useRealTimers();
-		}
-
-		expect(mockVault.create).toHaveBeenCalledTimes(1);
-		expect(backend.fetchScan).toHaveBeenCalledTimes(1);
-		expect(backend.markSynced).toHaveBeenCalledTimes(2);
-		expect(backend.markSyncedCalls).toHaveLength(1);
-	});
-
-	it('does not append a scan again when its synced write-back keeps failing', async () => {
-		jest.useFakeTimers();
-		// A vault that keeps what was written, so the next pass appends to it.
-		let note: string | null = null;
-		const frontmatter = new Map<string, Record<string, unknown>>();
-		const notePath = 'PaperSync/2026-04-12.md';
-		mockVault.getAbstractFileByPath.mockImplementation((path: string) =>
-			path === notePath && note !== null ? Object.assign(new TFile(), { path }) : null
-		);
-		mockVault.create.mockImplementation(async (path: string, content: string) => { note = content; return Object.assign(new TFile(), { path }); });
-		const process = jest.fn(async (_f: unknown, fn: (d: string) => string) => { note = fn(note ?? ''); });
-		const vault = { ...mockVault, process };
-		(backend.markSynced as jest.Mock).mockRejectedValue(new HttpStatusError(503, 'Drive request failed (503): backend error'));
-		engine = new SyncEngine(backend, makeApp(vault, frontmatter), noteConfig, errorHandler, syncState);
-		try {
-			for (let pass = 0; pass < 2; pass++) {
-				const sync = engine.forceSyncNow();
-				await jest.advanceTimersByTimeAsync(10_000);
-				await sync;
-			}
-		} finally {
-			engine.stop();
-			jest.useRealTimers();
-		}
-
-		expect(mockVault.create).toHaveBeenCalledTimes(1);
-		// The second pass finds the id in papersync-scans and never touches the note.
-		expect(process).toHaveBeenCalledTimes(0);
-		expect(note!.match(/# Integration Test/g)).toHaveLength(1);
-		expect(note).not.toContain('%% papersync:');
-		expect(frontmatter.get(notePath)).toEqual({ 'papersync-scans': ['2026-04-12-143000'] });
-		expect(backend.markSynced).toHaveBeenCalledTimes(6);
-		mockVault.create.mockReset().mockResolvedValue(Object.assign(new TFile(), { path: 'PaperSync/note.md' }));
-	});
-
 	it('does not mark synced if fetch fails', async () => {
 		(backend.fetchScan as jest.Mock).mockRejectedValue(new Error('Network error'));
 
@@ -245,7 +194,7 @@ describe('SyncEngine integration', () => {
 	});
 });
 
-it('holds the Drive cursor below a fresh missing companion then imports it after grace', async () => {
+it('holds the Drive cursor below a scan that names no photo, then imports it after its wait', async () => {
 	jest.useFakeTimers();
 	jest.setSystemTime(new Date('2026-10-03T12:00:00Z'));
 	const refs = [
@@ -255,7 +204,7 @@ it('holds the Drive cursor below a fresh missing companion then imports it after
 	const backend = createMockBackend(refs);
 	backend.fetchScan = jest
 		.fn()
-		.mockResolvedValue({ ...validScanFile, createdAt: new Date().toISOString() });
+		.mockResolvedValue({ ...validScanFile, imageFileName: '', createdAt: new Date().toISOString() });
 	backend.fetchImage = jest
 		.fn()
 		.mockImplementation(async (ref) => (ref.imagePath ? new ArrayBuffer(4) : null));

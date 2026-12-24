@@ -1,6 +1,18 @@
 import { STRINGS } from '@/utils/strings';
 
 describe('STRINGS template functions', () => {
+	it('counts scans without their photo', () => {
+		expect(STRINGS.STATUS_WAITING_FOR_PHOTO(1)).toBe('Papersync: 1 waiting for a photo');
+		expect(STRINGS.STATUS_WAITING_FOR_PHOTO(2)).toBe('Papersync: 2 waiting for photos');
+		expect(STRINGS.NOTICE_WAITING_FOR_PHOTO(1)).toBe('Papersync: 1 scan is waiting for its photo');
+		expect(STRINGS.NOTICE_WAITING_FOR_PHOTO(2)).toBe('Papersync: 2 scans are waiting for their photos');
+	});
+
+	it('STATUS_STUCK never says synced', () => {
+		expect(STRINGS.STATUS_STUCK(1)).toBe('Papersync: 1 scan not imported');
+		expect(STRINGS.STATUS_STUCK(2)).toBe('Papersync: 2 scans not imported');
+	});
+
 	it('STATUS_PENDING renders the pending count', () => {
 		expect(STRINGS.STATUS_PENDING(3)).toBe('Papersync: 3 pending');
 	});
@@ -21,8 +33,8 @@ describe('STRINGS template functions', () => {
 	});
 
 	it('NOTICE_NOTHING_NEW_SKIPPED counts the files that cannot be imported', () => {
-		expect(STRINGS.NOTICE_NOTHING_NEW_SKIPPED(1)).toBe("Papersync: nothing new. 1 scan file can't be imported");
-		expect(STRINGS.NOTICE_NOTHING_NEW_SKIPPED(2)).toBe("Papersync: nothing new. 2 scan files can't be imported");
+		expect(STRINGS.NOTICE_NOTHING_NEW_SKIPPED(1)).toBe("Papersync: nothing new. 1 scan file can't be imported. See the Papersync settings");
+		expect(STRINGS.NOTICE_NOTHING_NEW_SKIPPED(2)).toBe("Papersync: nothing new. 2 scan files can't be imported. See the Papersync settings");
 	});
 
 	it('NOTICE_WAITING_FOR_DOWNLOAD names the plugin and pluralises the count', () => {
@@ -56,12 +68,27 @@ describe('STRINGS template functions', () => {
 		expect(STRINGS.SETTINGS_GOOGLE_DRIVE('sam@example.com')).toBe('✓ Google Drive (sam@example.com)');
 	});
 
+	it('says the same about an empty source in Settings and after Sync now', () => {
+		expect(STRINGS.NOTICE_SOURCE_EMPTY('folder_no_scans')).toBe('Papersync: no scans in this folder yet. Check that the app saves to this same folder.');
+		expect(STRINGS.SETTINGS_SOURCE_EMPTY('folder_no_scans')).toBe('No scans in this folder yet. Check that the app saves to this same folder.');
+	});
+
 	it('names the folder a second computer cannot find', () => {
 		expect(STRINGS.SETTINGS_NEW_COMPUTER_FOLDER_DESC('Papersync')).toContain('the folder "Papersync" on this computer');
 	});
 
-	it('says the same about an empty source in Settings and after Sync now', () => {
-		expect(STRINGS.NOTICE_SOURCE_EMPTY('folder_no_scans')).toBe('Papersync: no scans in this folder yet. Check that the app saves to this same folder.');
-		expect(STRINGS.SETTINGS_SOURCE_EMPTY('folder_no_scans')).toBe('No scans in this folder yet. Check that the app saves to this same folder.');
+	it('counts what still has to be downloaded', () => {
+		expect(STRINGS.STATUS_WAITING(3)).toBe('Papersync: 3 waiting for download');
+		expect(STRINGS.SETTINGS_WAITING(1)).toBe('1 scan waiting for download');
+		expect(STRINGS.SETTINGS_WAITING(2)).toBe('2 scans waiting for download');
+	});
+
+	it('lists stuck scans with the reason, and not without end', () => {
+		expect(STRINGS.SETTINGS_STUCK_TITLE(1)).toBe('1 scan could not be imported');
+		expect(STRINGS.SETTINGS_STUCK_TITLE(2)).toBe('2 scans could not be imported');
+		expect(STRINGS.SETTINGS_STUCK_LINES([{ fileName: 'a.json', reason: 'schema_mismatch' }])).toEqual(['a.json: the file is damaged']);
+		const seven = Array.from({ length: 7 }, (_, i) => ({ fileName: `${i}.json`, reason: 'scan_too_large' as const }));
+		expect(STRINGS.SETTINGS_STUCK_LINES(seven)).toHaveLength(6);
+		expect(STRINGS.SETTINGS_STUCK_LINES(seven)[5]).toBe('and 2 more');
 	});
 });

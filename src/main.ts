@@ -36,6 +36,14 @@ const WELCOMED_KEY = 'papersync-welcomed';
 const SAVE_RETRY_MS = 10_000;
 const FILE_CHECKS = 360;
 
+// "Synced" only when nothing is left out.
+function doneText({ stuck, waitingForPhoto, pendingCount }: SyncStateSnapshot): string {
+	if (stuck.length > 0) {return STRINGS.STATUS_STUCK(stuck.length);}
+	const downloads = pendingCount - waitingForPhoto;
+	if (downloads > 0) {return STRINGS.STATUS_WAITING(downloads);}
+	return waitingForPhoto > 0 ? STRINGS.STATUS_WAITING_FOR_PHOTO(waitingForPhoto) : STRINGS.STATUS_SYNCED;
+}
+
 // A read-through view of the committed settings, so the engine always sees the
 // latest commit without being handed a new object.
 function committedView(read: () => PluginSettings): NoteCreatorConfig {
@@ -551,7 +559,7 @@ export default class PaperSyncPlugin extends Plugin {
 			switch (snap.status) {
 				case 'synced':
 				case 'idle':
-					this.statusBarEl.setText(STRINGS.STATUS_SYNCED);
+					this.statusBarEl.setText(doneText(snap));
 					break;
 				case 'syncing':
 					this.statusBarEl.setText(STRINGS.STATUS_PENDING(snap.pendingCount));

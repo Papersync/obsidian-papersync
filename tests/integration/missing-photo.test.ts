@@ -15,6 +15,7 @@ const config = {
 	downloadImages: true,
 };
 const vault = {
+	getMarkdownFiles: () => [],
 	getAbstractFileByPath: jest.fn().mockReturnValue(null),
 	create: jest.fn((path: string, _text: string) => Promise.resolve({ path })),
 	createBinary: jest.fn().mockResolvedValue(undefined),

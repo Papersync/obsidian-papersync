@@ -1,7 +1,8 @@
 // A discovery that lands while a batch runs is not dropped, and a scan that
 // failed with a retriable error is retried on a schedule when the backend does
 // not poll on its own.
-import { SyncEngine, RETRY_SCHEDULE_MS } from '@/sync/sync-engine';
+import { SyncEngine } from '@/sync/sync-engine';
+import { RETRY_SCHEDULE_MS } from '@/sync/retry-schedule';
 import { SyncState } from '@/sync/sync-state';
 import { ErrorHandler } from '@/errors/error-handler';
 import { createSyncError } from '@/errors/sync-error';
@@ -21,6 +22,7 @@ const scan: ScanFile = {
 
 const app = {
 	vault: {
+		getMarkdownFiles: () => [],
 		getAbstractFileByPath: () => null,
 		create: jest.fn().mockResolvedValue({ path: 'P/note.md' }),
 		createBinary: jest.fn().mockResolvedValue(undefined),
@@ -96,14 +98,13 @@ describe('SyncEngine reruns and retries', () => {
 		const engine = makeEngine(backend);
 		engine.start();
 
-		const pass = backend.discovered([ref('a')]);
-		await jest.advanceTimersByTimeAsync(4_000); // the in-batch 1 s + 3 s retries
-		await pass;
-		expect(backend.fetchScan).toHaveBeenCalledTimes(3);
+		// Once a pass: the backend waited for the download already.
+		await backend.discovered([ref('a')]);
+		expect(backend.fetchScan).toHaveBeenCalledTimes(1);
 
-		await jest.advanceTimersByTimeAsync(RETRY_SCHEDULE_MS[0] + 4_000);
+		await jest.advanceTimersByTimeAsync(RETRY_SCHEDULE_MS[0]);
 		expect(backend.discoverUnsynced).toHaveBeenCalledTimes(1);
-		expect(backend.fetchScan).toHaveBeenCalledTimes(6);
+		expect(backend.fetchScan).toHaveBeenCalledTimes(2);
 
 		(backend.fetchScan as jest.Mock).mockResolvedValue(scan);
 		await jest.advanceTimersByTimeAsync(RETRY_SCHEDULE_MS[0]);

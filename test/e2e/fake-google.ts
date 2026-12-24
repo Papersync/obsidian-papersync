@@ -47,8 +47,13 @@ interface TokenFault {
 }
 
 interface PageSnapshot {
-	files: Array<{ id: string; name: string; createdTime: string; modifiedTime: string }>;
+	files: Array<ReturnType<typeof listed>>;
 	offset: number;
+}
+
+// A file as Drive lists it; sizes are strings there.
+function listed({ id, name, createdTime, modifiedTime, content }: DriveNode): Record<'id' | 'name' | 'createdTime' | 'modifiedTime' | 'size', string> {
+	return { id, name, createdTime, modifiedTime, size: String(content.length) };
 }
 
 function s256(verifier: string): string {
@@ -208,12 +213,12 @@ export class FakeGoogle {
 	}
 
 	/** Seed an unsynced scan (<base>.json + <base>.jpg) into the scans folder. */
-	seedScan(baseName: string, scan: Record<string, unknown>, image: Buffer, createdTime?: string): { jsonId: string; imageId: string } {
+	seedScan(baseName: string, scan: Record<string, unknown>, image: Buffer | null, createdTime?: string): { jsonId: string; imageId: string } {
 		return this.seedRawScan(baseName, JSON.stringify(scan, null, 2), image, createdTime);
 	}
 
 	/** Same as seedScan with the JSON file's bytes as given (a corrupt or future-format scan). */
-	seedRawScan(baseName: string, json: string, image: Buffer, createdTime?: string): { jsonId: string; imageId: string } {
+	seedRawScan(baseName: string, json: string, image: Buffer | null, createdTime?: string): { jsonId: string; imageId: string } {
 		const folderId = this.seedScansFolder();
 		const time = createdTime ?? new Date().toISOString();
 		const jsonId = `file-${++this.seq}`;
@@ -221,12 +226,21 @@ export class FakeGoogle {
 			id: jsonId, name: `${baseName}.json`, mimeType: 'application/json', parentId: folderId,
 			createdTime: time, modifiedTime: time, content: Buffer.from(json),
 		});
-		const imageId = `file-${++this.seq}`;
-		this.files.set(imageId, {
-			id: imageId, name: `${baseName}.jpg`, mimeType: 'image/jpeg', parentId: folderId,
-			createdTime: time, modifiedTime: time, content: image,
+		return { jsonId, imageId: image ? this.addPhoto(baseName, image, time) : '' };
+	}
+
+	/** The photo of a scan, on its own: uploads finish one after the other. */
+	addPhoto(baseName: string, image: Buffer, time = new Date().toISOString()): string {
+		const id = `file-${++this.seq}`;
+		this.files.set(id, {
+			id, name: `${baseName}.jpg`, mimeType: 'image/jpeg', parentId: this.seedScansFolder(), createdTime: time, modifiedTime: time, content: image,
 		});
-		return { jsonId, imageId };
+		return id;
+	}
+
+	/** New bytes for a file, its times untouched: as if the plugin learned to read it. */
+	replaceContent(id: string, json: string): void {
+		this.files.get(id)!.content = Buffer.from(json);
 	}
 
 	/** Every alt=media download of one file, in order. */
@@ -453,9 +467,10 @@ export class FakeGoogle {
 		return 200;
 	}
 
-	// GET /drive/v3/files — the two query shapes drive-backend.ts emits:
+	// GET /drive/v3/files — the three query shapes drive-backend.ts emits:
 	//   folder lookup:  name = 'X' and '<parent>' in parents and mimeType = '...folder' and trashed = false
 	//   list children:  '<parent>' in parents and trashed = false [and createdTime > '<ts>']
+	//   by name:        '<parent>' in parents and trashed = false and (name = 'X' or name = 'Y' ...)
 	// Anything else is a 400 so a drifted query fails loudly instead of silently matching.
 	private handleList(res: http.ServerResponse, q: Record<string, string>): number {
 		const query = q.q ?? '';
@@ -469,6 +484,12 @@ export class FakeGoogle {
 				.filter((f) => f.mimeType === FOLDER_MIME && f.name === name && f.parentId === parentId)
 				.map((f) => ({ id: f.id }));
 			return sendJson(res, 200, { files: matches });
+		}
+
+		const byName = /^'([^']+)' in parents and trashed = false and \((name = '[^']+'(?: or name = '[^']+')*)\)$/.exec(query);
+		if (byName) {
+			const names = Array.from(byName[2]!.matchAll(/name = '([^']+)'/g), (m) => m[1]);
+			return sendJson(res, 200, { files: [...this.files.values()].filter((f) => f.parentId === byName[1] && names.includes(f.name)).map(listed) });
 		}
 
 		const listChildren = /^'([^']+)' in parents and trashed = false( and createdTime > '([^']+)')?$/.exec(query);
@@ -494,7 +515,7 @@ export class FakeGoogle {
 				if (after) {
 					children = children.filter((f) => f.createdTime > after);
 				}
-				files = children.map((f) => ({ id: f.id, name: f.name, createdTime: f.createdTime, modifiedTime: f.modifiedTime }));
+				files = children.map(listed);
 			}
 
 			const payload: { files: PageSnapshot['files']; nextPageToken?: string } = {

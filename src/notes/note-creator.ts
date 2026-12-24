@@ -74,6 +74,7 @@ export class NoteCreator {
 	private app: App;
 	private vault: Vault;
 	readonly config: NoteCreatorConfig;
+	private readonly writtenTo = new Set<TFile>();
 
 	constructor(app: App, vault: Vault, config: NoteCreatorConfig) {
 		this.app = app;
@@ -144,15 +145,27 @@ export class NoteCreator {
 
 		if (!target) {
 			const created = await this.vault.create(notePath, wholeNote());
+			this.writtenTo.add(created);
 			logger.info(`Created new note ${notePath} for scan ${scanId}`);
 			await list(created, '');
 			return { note: created, added: true };
 		}
 
+		// Obsidian can have been closed after the text of this scan was written and before its
+		// name was. That text is then the last thing in a note that nothing was written into
+		// since this start, and that changed after the page was photographed. The same words
+		// anywhere else, or at another time, are another scan.
+		const mayBeCutShort = !this.writtenTo.has(target) && target.stat.mtime >= createdDate.getTime();
+		const isThere = (content: string): boolean => {
+			const texts = [true, false].flatMap((below) => [render(below), render(below, '')]).map((text) => besideOpenDivider(content, text).trim());
+			return mayBeCutShort && texts.some((text) => `\n${content.trimEnd()}`.endsWith(`\n${text}`));
+		};
+
 		// vault.process is an atomic read-modify-write that goes through Obsidian's
 		// cache and fires modify events, unlike adapter.read/write which bypasses both.
 		// The frontmatter and legacy marker checks run inside it, on the content it is
 		// about to change.
+		let added = false;
 		let listed = false;
 		const content = await this.vault.process(target, (written) => {
 			// Obsidian does not find properties behind a byte order mark, and would put new ones
@@ -160,12 +173,15 @@ export class NoteCreator {
 			const content = written.replace(/^\uFEFF/, '');
 			listed = listsScan(content, scanId) || hasLegacyMarker(content, scanId);
 			if (listed) {return written;}
+			added = !isThere(content);
+			if (!added) {return content;}
 			const trimmed = content.trimEnd();
 			return trimmed === '' ? wholeNote() : `${trimmed}\n\n${besideOpenDivider(content, render(true))}`;
 		});
+		this.writtenTo.add(target);
 		if (!listed) {await list(target, content);}
-		logger.info(!listed ? `Appended scan ${scanId} to ${target.path}` : `Scan ${scanId} is already in ${target.path}, not appending it again`);
-		return { note: target, added: !listed };
+		logger.info(added ? `Appended scan ${scanId} to ${target.path}` : `Scan ${scanId} is already in ${target.path}, not appending it again`);
+		return { note: target, added };
 	}
 
 	private contextFor(scanFile: ScanFile, daily: DailyNotesConfig, imagePath: string, belowText: boolean): TemplateContext {
