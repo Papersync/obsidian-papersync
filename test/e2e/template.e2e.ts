@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { configureFolderBackend, vaultBasePath, openPluginSettings, closeSettings, focusSettingsUI, switchToMainWindow, writeScan, triggerSyncNow, waitForNotes, isoStamp, leaveField } from './helpers';
+import { configureFolderBackend, vaultBasePath, openPluginSettings, closeSettings, focusSettingsUI, switchToMainWindow, writeScan, triggerSyncNow, waitForNotes, isoStamp, leaveField, typeInto } from './helpers';
 
 // The Template section only renders once a backend is connected, so this spec
 // connects the folder backend itself rather than skipping when it happens to
@@ -167,7 +167,8 @@ describe('Template editor', function () {
 		const editor = await browser.$('.papersync-template-editor');
 		await editor.waitForExist({ timeout: 10_000 });
 		const original = await editor.getValue();
-		await editor.setValue(`## ${marker}\n\n{{ps_markdown}}`);
+		// typeInto, not setValue: Electron 28 can drop the first keys in a new window.
+		await typeInto('.papersync-template-editor', `## ${marker}\n\n{{ps_markdown}}`);
 
 		await focusSettingsUI();
 		const notesFolder = await browser.execute(() => {
@@ -175,8 +176,7 @@ describe('Template editor', function () {
 			return !!item?.querySelector('input');
 		});
 		expect(notesFolder).toBe(true);
-		const input = await browser.$('.papersync-custom-folder input');
-		await input.setValue(folder); // focusing this field left the template editor
+		await typeInto('.papersync-custom-folder input', folder); // focusing this field left the template editor
 		await leaveField('.papersync-custom-folder');
 
 		// Both edits persisted and reached the engine.

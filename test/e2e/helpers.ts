@@ -70,6 +70,10 @@ export async function openPluginSettings(): Promise<void> {
 		interval: 200,
 		timeoutMsg: 'settings UI never appeared',
 	});
+	// Another app that comes to the front takes the focus from the window: that counts as
+	// leaving the field, and a field left later says nothing. Here the page keeps the focus,
+	// whatever else happens on this computer.
+	await browser.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
 	// Let the plugin tab finish painting: the template row is always rendered, and
 	// its preview is filled asynchronously, last.
 	try {
