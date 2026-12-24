@@ -1,4 +1,5 @@
 import { TFile } from 'obsidian';
+import { diskSize } from '../disk-size';
 import { SyncEngine } from '@/sync/sync-engine';
 import { SyncState } from '@/sync/sync-state';
 import { ErrorHandler } from '@/errors/error-handler';
@@ -54,6 +55,7 @@ const mockVault = {
 	adapter: {
 		read: jest.fn().mockResolvedValue(''),
 		write: jest.fn().mockResolvedValue(undefined),
+		stat: () => diskSize(mockVault.createBinary)(),
 	},
 };
 

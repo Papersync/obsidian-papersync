@@ -26,10 +26,10 @@ const scan = (id: string, synced = false): ScanFile =>
 const app = {
 	vault: {
 		getAbstractFileByPath: () => null,
-		create: () => Promise.resolve({ path: 'P/note.md' }),
+		create: (path: string) => Promise.resolve({ path }),
 		createBinary: () => Promise.resolve(),
 		createFolder: () => Promise.resolve(),
-		adapter: { read: () => Promise.resolve(''), write: () => Promise.resolve() },
+		adapter: { read: () => Promise.resolve(''), write: () => Promise.resolve(), stat: () => Promise.resolve({ size: 4 }) },
 	},
 	metadataCache: { getFileCache: () => null },
 	fileManager: { processFrontMatter: async () => undefined },
