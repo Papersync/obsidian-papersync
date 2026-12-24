@@ -78,12 +78,13 @@ it.each([['an older Obsidian', null], ['no template chosen', ''], ['only spaces'
 	expect(notices).toEqual([]);
 });
 
-it('nothing changes when Obsidian has the setting and not the function', async () => {
-	const { vault } = start('T', { 'T.md': 'New note' });
-	const { app } = vault;
-	Object.assign(app.fileManager, { createNewNote: undefined });
-	await new NoteCreator(app, app.vault, config).createOrAppend(scan(), null, 'scan-1');
+it('nothing changes before Obsidian 1.16, where the setting can come from another computer', async () => {
+	jest.mocked(obsidian.requireApiVersion).mockReturnValueOnce(false);
+	const { vault, add } = start('T', { 'T.md': 'New note' });
+	await add('scan-1');
+	expect(obsidian.requireApiVersion).toHaveBeenLastCalledWith('1.16.0');
 	expect(vault.text.get(NOTE)).not.toContain('New note');
+	expect(notices).toEqual([]);
 });
 
 it('a template that is gone stops no scan, and is said once, not for every note', async () => {

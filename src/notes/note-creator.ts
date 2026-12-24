@@ -1,5 +1,4 @@
-import { App, Notice, Vault, TFile, getFrontMatterInfo, normalizePath } from 'obsidian';
-import type { FileManager } from 'obsidian';
+import { App, Notice, Vault, TFile, getFrontMatterInfo, normalizePath, requireApiVersion } from 'obsidian';
 import { scanTitle } from '@papersync/scan-format';
 import { renderTemplate } from '@/notes/template-engine';
 import { MAX_SUMMARY_CHARS, MAX_TITLE_CHARS, clampLength, keepInert } from '@/notes/untrusted-text';
@@ -282,9 +281,10 @@ export class NoteCreator {
 	// the day the note is made. Null when there is no such template: the note is then made
 	// as before.
 	private async newNote(notePath: string): Promise<TFile | null> {
-		const fileManager: Partial<FileManager> = this.app.fileManager;
 		const template = this.obsidianSetting('newFileTemplate')?.trim();
-		if (!template || typeof fileManager.createNewNote !== 'function') {return null;}
+		// The review of the Obsidian directory knows only this form: the call inside the version check.
+		const make = requireApiVersion('1.16.0') ? () => this.app.fileManager.createNewNote({ parent: this.vault.getRoot(), name: notePath }) : null;
+		if (!template || make === null) {return null;}
 		// Obsidian would choose the next free name ("inbox 1") for a name that is taken in
 		// another case ("Inbox"), and the note would only have to go again.
 		const isTaken = this.vault.getMarkdownFiles().some(({ path }) => path.toLowerCase() === notePath.toLowerCase());
@@ -294,7 +294,7 @@ export class NoteCreator {
 			// Obsidian says it for every note when there is no such template.
 			const text = await readTemplate(this.app, template);
 			this.busyNotes.refuseMoreQuestions(text);
-			made = await fileManager.createNewNote({ parent: this.vault.getRoot(), name: notePath });
+			made = await make();
 		} catch (err) {
 			if (isSyncError(err)) {throw err;}
 			logger.warn(`Could not start ${notePath} from the template ${template}: ${errorMessage(err)}`);
