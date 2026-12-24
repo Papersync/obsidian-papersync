@@ -132,8 +132,8 @@ describe('Template editor', function () {
 		const warningShown = async (): Promise<boolean> => {
 			await focusSettingsUI();
 			return browser.execute(() => {
-				const row = document.querySelector('.papersync-warning-row') as HTMLElement | null;
-				return !!row && row.getClientRects().length > 0 && (row.textContent ?? '').includes('still embeds the scan image');
+				return Array.from(document.querySelectorAll('.papersync-warning-row'))
+					.some((row) => row.getClientRects().length > 0 && (row.textContent ?? '').includes('still embeds the scan image'));
 			});
 		};
 		const toggleSaveImages = async (): Promise<void> => {
