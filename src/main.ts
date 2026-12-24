@@ -33,6 +33,9 @@ const CONNECTION_KEY = 'papersync-connection';
 const DRAFT_KEY = 'papersync-template-draft';
 const WELCOMED_KEY = 'papersync-welcomed';
 
+// \\server\share or //server/share
+const NETWORK_PATH = /^[\\/]{2}/;
+
 const SAVE_RETRY_MS = 10_000;
 const FILE_CHECKS = 360;
 
@@ -386,7 +389,11 @@ export default class PaperSyncPlugin extends Plugin {
 	// not saved as ours yet.
 	private checkInheritedConnection(signedInBefore: boolean): void {
 		const { backendType, folderPath } = this.settings;
-		if (backendType === 'drive' && !signedInBefore) {
+		if (backendType === 'folder' && NETWORK_PATH.test(folderPath)) {
+			// Not opened before it is picked on this computer.
+			logger.info('The network folder in the vault was chosen on another computer');
+			this.store.dropConnection(this.settings);
+		} else if (backendType === 'drive' && !signedInBefore) {
 			logger.info('The Google Drive connection in the vault was made on another computer');
 			this.store.dropConnection(this.settings);
 		} else if (backendType !== 'folder' || isExistingDirectory(folderPath)) {
@@ -440,6 +447,15 @@ export default class PaperSyncPlugin extends Plugin {
 		this.syncEngine?.stop();
 		this.syncEngine = null;
 		this.driveBackend = null;
+	}
+
+	// Also ends a sign-in this computer still holds while its scans come from elsewhere.
+	async signOutOfDrive(): Promise<void> {
+		const { oauthManager } = this;
+		if (oauthManager?.isAuthenticated === false) {
+			oauthManager.restoreFromToken(readSecret(this.app, OAUTH_TOKEN_SECRET_ID) ?? '');
+		}
+		await oauthManager?.disconnect();
 	}
 
 	// Signs in to Google and switches sync to Drive. Settings change only once the

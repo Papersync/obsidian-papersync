@@ -259,6 +259,17 @@ describe('Google Drive', () => {
 		expect(state.snapshot.stuck).toEqual([]);
 		expect(state.lastSyncTimestamp).toBe('');
 	});
+
+	it('does not import a scan with an odd name, and keeps quiet about one that is done', async () => {
+		const drive = new Drive();
+		drive.files.set('first', { at: at(7) }).set('a<b', { at: at(8) }).set('c<d', { at: at(9), synced: true }).set('fine', { at: at(10) });
+		const { state, run } = start(drive.connect());
+		await run();
+		expect(state.snapshot.stuck).toEqual([{ fileName: 'a<b.json', reason: 'scan_name' }]);
+		expect([...vault.text.values()].join('')).not.toContain('a<b');
+		expect(textOf('fine')).toBe(1);
+		expect(state.lastSyncTimestamp).toBe(at(7));
+	});
 });
 
 describe('a synced folder', () => {
@@ -283,6 +294,23 @@ describe('a synced folder', () => {
 		fs.rmSync(file('b'));
 		await run();
 		expect(state.snapshot.stuck).toEqual([]);
+		engine.stop();
+	});
+
+	it('lists a scan with an odd name until the file is renamed', async () => {
+		const { engine, state, run } = start(new FolderBackend(dir));
+		fs.writeFileSync(file('a %b'), good);
+		await run();
+		await run();
+		expect(notices.filter((n) => n === STRINGS.NOTICE_SCAN_NAME_NAMED('a %b.json'))).toHaveLength(1);
+		expect(state.snapshot.stuck).toEqual([{ fileName: 'a %b.json', reason: 'scan_name' }]);
+		expect(vault.text.size).toBe(0);
+		expect(fs.readFileSync(file('a %b'), 'utf-8')).toBe(good);
+
+		fs.renameSync(file('a %b'), file('a b'));
+		await run();
+		expect(state.snapshot.stuck).toEqual([]);
+		expect(textOf('a')).toBe(1);
 		engine.stop();
 	});
 

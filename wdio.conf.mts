@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { obsidianBetaAvailable } from 'wdio-obsidian-service';
+import { otherPlugins } from './test/e2e/docker/other-plugins.mjs';
 
 const cacheDir = path.resolve('.obsidian-cache');
 
@@ -65,9 +66,8 @@ export const config = {
 		'wdio:obsidianOptions': {
 			installerVersion,
 			vault: './test/vault',
-			// Periodic Notes is installed (disabled) only for periodic-notes.e2e.ts,
-			// which enables it: Papersync copies its daily settings on first setup.
-			plugins: [pluginDir, { id: 'periodic-notes', version: '0.0.17', enabled: false }],
+			// The other plugins are there for the specs that turn them on.
+			plugins: [pluginDir, ...otherPlugins.map((plugin) => ({ ...plugin, enabled: false }))],
 		},
 	})),
 

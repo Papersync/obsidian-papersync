@@ -33,6 +33,23 @@ export function isENOENT(err: unknown): boolean {
 	return (err as NodeJS.ErrnoException | null)?.code === 'ENOENT';
 }
 
+// Opening a link fails, also one that took the file's place after it was looked at.
+// Windows has no such flag (undefined adds nothing); there the look before has to do.
+const { O_RDONLY, O_WRONLY, O_TRUNC, O_NOFOLLOW } = fs.constants;
+
+function linkError(filePath: string): SyncError {
+	// Treated as no file at all: a linked photo is absent, a linked JSON skipped.
+	return createSyncError('scan_missing', `${path.basename(filePath)} is a link; links are not followed`);
+}
+
+async function readRegularFile(filePath: string): Promise<Buffer<ArrayBuffer>> {
+	try {
+		return await fs.promises.readFile(filePath, { flag: O_RDONLY | O_NOFOLLOW });
+	} catch (err) {
+		throw (err as NodeJS.ErrnoException).code === 'ELOOP' ? linkError(filePath) : err;
+	}
+}
+
 // A filesystem error other than ENOENT (EACCES, EPERM, EROFS, a sync client's
 // EBUSY lock) becomes a folder_access error naming the file and the code, so the
 // user is not told a Drive or vault problem. Errors without a code pass through.
@@ -81,8 +98,7 @@ function parseScanJson(content: string, filePath: string): unknown {
 async function readCapped(filePath: string, maxBytes: number): Promise<Buffer<ArrayBuffer>> {
 	const stat = await fs.promises.lstat(filePath).catch(() => null);
 	if (stat?.isSymbolicLink()) {
-		// Treated as no file at all: a linked photo is absent, a linked JSON skipped.
-		throw createSyncError('scan_missing', `${path.basename(filePath)} is a link; links are not followed`);
+		throw linkError(filePath);
 	}
 	if (stat && !stat.isFile()) {
 		throw createSyncError('folder_access', `${path.basename(filePath)} is not a regular file`, false);
@@ -90,7 +106,7 @@ async function readCapped(filePath: string, maxBytes: number): Promise<Buffer<Ar
 	if (stat && stat.size > maxBytes) {
 		throw scanTooLargeError(path.basename(filePath), stat.size, maxBytes);
 	}
-	return fs.promises.readFile(filePath);
+	return readRegularFile(filePath);
 }
 
 // iCloud represents an evicted (offloaded) file as a hidden `.name.icloud`
@@ -351,7 +367,7 @@ export class FolderBackend implements SyncBackend {
 					// loading it.
 					logger.warn(`${jsonFile} is over the scan size limit`);
 				} else if (stat && !(stat.isFile() && isDataless(stat))) {
-					const content = await fs.promises.readFile(jsonPath, 'utf-8');
+					const content = (await readRegularFile(jsonPath)).toString('utf-8');
 					const parsed = peekScanJson(content, jsonFile);
 
 					if (parsed.synced === true) {
@@ -380,8 +396,8 @@ export class FolderBackend implements SyncBackend {
 					offloaded,
 				});
 			} catch (err) {
-				// Deleted since the listing: nothing to import.
-				if (isENOENT(err)) {continue;}
+				// Deleted, or made a link, since the listing: nothing to import.
+				if (isENOENT(err) || (isSyncError(err) && err.type === 'scan_missing')) {continue;}
 				// Listed all the same, so importing it says what is wrong with it. Left out
 				// here, it would never be mentioned and Sync now would say "all synced".
 				logger.warn(`Could not read ${jsonFile}: ${errorMessage(err)}`);
@@ -507,8 +523,12 @@ export class FolderBackend implements SyncBackend {
 		const parsed = parseScanJson(content, ref.jsonPath) as Record<string, unknown>;
 		parsed.synced = true;
 		try {
-			await fs.promises.writeFile(ref.jsonPath, JSON.stringify(parsed, null, 2), 'utf-8');
+			// Never creates a file: one that is gone by now stays gone.
+			await fs.promises.writeFile(ref.jsonPath, JSON.stringify(parsed, null, 2), { flag: O_WRONLY | O_TRUNC | O_NOFOLLOW });
 		} catch (err) {
+			if (isENOENT(err) || (err as NodeJS.ErrnoException).code === 'ELOOP') {
+				throw createSyncError('scan_missing', `${path.basename(ref.jsonPath)} is gone, or a link by now`);
+			}
 			throw folderAccessError(err, ref.jsonPath);
 		}
 		logger.info(`Marked scan ${ref.id} as synced on Folder`);

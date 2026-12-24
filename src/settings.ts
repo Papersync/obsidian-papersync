@@ -519,7 +519,7 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 
 	private async fullReset(): Promise<void> {
 		this.plugin.detachSync();
-		await this.plugin.oauthManager?.disconnect();
+		await this.plugin.signOutOfDrive();
 		await this.plugin.replaceSettings({ ...DEFAULT_SETTINGS }, true);
 		new Notice('Settings cleared. Reconnect your account to continue');
 		this.refresh();

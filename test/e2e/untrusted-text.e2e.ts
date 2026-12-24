@@ -129,7 +129,7 @@ describe('Hostile scan text', function () {
 		expect(note).toContain(`- \`\`\`${Z}dataviewjs`);
 		expect(note).not.toMatch(/^- ```dataviewjs/m);
 		expect(note).toContain(`!${Z}[tracking]`);
-		expect(note).toContain(String.raw`Model: \`\$\= dv.span\(\"hostile\"\)\` \!\[m\]\(https://evil.invalid/m.png\)`);
+		expect(note).toContain(String.raw`Model: \`\$${Z}\= dv.span\(\"hostile\"\)\` \!${Z}\[m\]\(https://evil.invalid/m.png\)`);
 		expect(note).toContain('Model: gemini-2.5-flash');
 
 		const afterVictim = await waitForListed(FOLDER, 2);

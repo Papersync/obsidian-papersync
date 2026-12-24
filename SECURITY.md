@@ -75,7 +75,9 @@ normal sync-error status until you reconnect.
 credentials. It sits in your vault under `.obsidian/plugins/papersync/` and goes
 wherever your vault is synced or backed up. Which folder or account this computer
 is connected to stays on this computer, in Obsidian's own app data. A file written
-by version 0.1.8 or older still lists the folder path it had then.
+by version 0.1.8 or older still lists the folder path it had then. A computer
+without a connection of its own takes that folder over when it exists there, but
+never a network path.
 
 ### Disconnecting
 
@@ -101,29 +103,35 @@ by version 0.1.8 or older still lists the folder path it had then.
 A scan's text comes from a synced folder or your Drive, and from whatever page
 was photographed, so Papersync treats it as untrusted before it reaches a note:
 
-- Templater command tags (`<%` and `%>`) are broken with an invisible
-  zero-width space, so Templater never runs them, even with "Trigger Templater
-  on new file creation" turned on.
-- Code blocks that other plugins run (`dataview`, `dataviewjs`, `js-engine`,
-  `tasks`, Meta Bind and Buttons blocks) and Dataview inline JS (`` `$=` ``)
-  are broken the same way, so they show as plain code. This holds inside lists
-  and block quotes too, nested or indented.
-- Every image that is not a vault file becomes a plain link: remote images
-  (`![](https://...)`), images with an encoded or escaped address, and
-  reference-style images in all three forms (`![x][ref]`, `![x][]`, `![x]`),
-  since their definition can point anywhere. HTML tags that load something
-  (`<img>`, `<iframe>`, `<video>` and the like) are shown as text, so opening a
-  note makes no request.
+- Templater tags (`<%` and `%>`) are broken with an invisible zero-width space,
+  so Templater does not run them, when a note is made or when it is shown.
+- A code block keeps its language only when that is a plain one, such as
+  `python` or `json`. Any other name may belong to a plugin or to Obsidian
+  itself (`dataview`, `base`, `mermaid`), so it is broken the same way and the
+  block shows as plain code.
+- Code that starts with `=` or `$=`, which Dataview reads as a query, is broken
+  too.
+- HTML is shown as text. Web and mail addresses in angle brackets stay links.
+- Every image that is not a vault file becomes a plain link, so opening a note
+  makes no request.
+- All of this looks at the text as it is shown, so another spelling of the same
+  characters (`&lt;` or `\<` for `<`) makes no difference.
 - Titles and summaries are escaped to plain text. The provider and model names
   are too, keeping the punctuation model names use (`-`, `.`, `/`, `:`, `@`,
   `_`), so they cannot add code, images, embeds or HTML.
-- Scan text cannot mark another scan as already imported: the import comment
-  older versions wrote (`%% papersync:<id> %%`) is broken in scan text, and is
-  only trusted on a line of its own. Scan text placed at the top of a new note
-  never becomes the note's properties.
+- Scan text cannot mark another scan as already imported, and scan text at the
+  top of a new note never becomes the note's properties.
+- The name of a scan file may hold letters, digits, spaces, emoji and common
+  punctuation. A scan with any other name is not imported. Settings lists it, so
+  you can rename the file.
 
-Other plugins may define their own executable syntax that this list does not
-cover. If you run such plugins, review imported notes before you let them
+The visible text stays as it was. Text you copy out of a note can carry the
+zero-width spaces along.
+
+What stays possible: a scan can hold links, which open when you click them,
+tags, and Dataview fields (`key:: value`), which are data. Other plugins may
+define their own syntax, and a prefix you change in Dataview's settings is not
+known here. If you run such plugins, review imported notes before you let them
 process the note.
 
 ### For contributors and security scanners

@@ -29,6 +29,7 @@ const USER_MESSAGES: Record<SyncErrorType, string> = {
 	scan_missing: STRINGS.NOTICE_SCAN_REMOVED,
 	folder_access: STRINGS.NOTICE_FOLDER_ACCESS,
 	scan_too_large: STRINGS.NOTICE_SCAN_TOO_LARGE,
+	scan_name: STRINGS.NOTICE_SCAN_NAME,
 	drive_error: STRINGS.NOTICE_DRIVE_ERROR,
 	vault_write_failed: 'Failed to write note to vault',
 	note_busy: STRINGS.NOTICE_NOTE_BUSY,
@@ -45,6 +46,7 @@ const USER_MESSAGES: Record<SyncErrorType, string> = {
 const SCAN_NAMED_MESSAGES: Partial<Record<SyncErrorType, (fileName: string) => string>> = {
 	schema_mismatch: STRINGS.NOTICE_SCAN_UNREADABLE_NAMED,
 	scan_newer_version: STRINGS.NOTICE_SCAN_NEWER_VERSION_NAMED,
+	scan_name: STRINGS.NOTICE_SCAN_NAME_NAMED,
 };
 
 export function stateMessageFor(error: SyncError): string {
