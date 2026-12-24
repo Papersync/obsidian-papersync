@@ -18,6 +18,16 @@ function waitingScan(dir: string, id: string, marker: string): void {
 	});
 }
 
+// Right after the settings window opened, Electron 28 can drop the first keys the
+// driver sends: no input event reaches the page. Type until the field holds the text.
+async function typeInto(selector: string, value: string): Promise<void> {
+	await browser.waitUntil(async () => {
+		const input = await browser.$(selector);
+		await input.setValue(value);
+		return (await input.getValue()) === value;
+	}, { timeout: 5000, interval: 200, timeoutMsg: `"${value}" never arrived in ${selector}` });
+}
+
 describe('First connection', function () {
 	this.timeout(120_000);
 	let dir: string;
@@ -58,8 +68,8 @@ describe('First connection', function () {
 		await openPluginSettings();
 		await (await browser.$('.papersync-save-to select.dropdown:not(.is-measuring)')).selectByAttribute('value', 'custom');
 		await waitForDestinationUI((u) => u.folderVisible && u.fileVisible, 'the custom fields before connecting');
-		await (await browser.$('.papersync-custom-folder input')).setValue('Chosen');
-		await (await browser.$('.papersync-custom-file input')).setValue('Inbox');
+		await typeInto('.papersync-custom-folder input', 'Chosen');
+		await typeInto('.papersync-custom-file input', 'Inbox');
 		expect((await waitForDestinationUI((u) => u.preview.includes('Inbox'), 'the chosen note')).preview).toBe('Every scan: Chosen/Inbox.md');
 		await browseToFolder(dir);
 
