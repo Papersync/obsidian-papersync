@@ -49,6 +49,7 @@ export const STRINGS = {
 	NOTICE_ADDED_TO_NOTE: (scans: number) => `Papersync: added ${scans} ${scans === 1 ? 'scan' : 'scans'} to `,
 	NOTICE_ADDED_TO_NOTES: (scans: number, notes: number) => `Papersync: added ${scans} scans to ${notes} notes. `,
 	NOTICE_OPEN_LAST_NOTE: 'Open the last one',
+	NOTICE_GONE_FROM_NOTE: (note: string) => `Papersync: a scan is no longer in "${note}", maybe because another plugin changed the note. It was added again once and is gone again, so it is not added any more. Its file is still in your Papersync folder.`,
 	NOTICE_NOTE_GONE: (name: string) => `Papersync: the note "${name}" was moved or deleted`,
 	NOTICE_TEMPLATE_CONFLICT: 'Papersync: your note template was changed on another computer while you edited it here. Choose which one to keep in the Papersync settings.',
 	NOTICE_SETTINGS_UNREADABLE: "Papersync can't read its settings file. The vault may still be syncing. Nothing is imported until the file can be read or you connect your scans again.",

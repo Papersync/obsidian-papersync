@@ -1,11 +1,12 @@
-// A scan is written into its note once, and then marked in its own file. Nothing about it is
-// stored: after a restart the note is the record.
+// A scan written into a note is looked for once more, some seconds later. Whatever another
+// plugin or the user does meanwhile, it is not lost, not there twice, and not put back
+// against the user's will. Nothing about it is stored: after a restart the note is the record.
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as obsidian from 'obsidian';
 import { FolderBackend } from '@/sync/folder-backend';
-import { SyncEngine } from '@/sync/sync-engine';
+import { LOOK_AFTER_MS, SyncEngine } from '@/sync/sync-engine';
 import { RETRY_SCHEDULE_MS } from '@/sync/retry-schedule';
 import { SyncState } from '@/sync/sync-state';
 import type { ScanListing, SyncBackend } from '@/sync/sync-backend';
@@ -72,9 +73,113 @@ it('a scan that stayed is done, and marked for other computers at once', async (
 	await run();
 	expect(synced('a')).toBe(true);
 	const before = vault.text.get(NOTE);
-	await wait(10_000);
+	await wait(LOOK_AFTER_MS);
 	expect(vault.text.get(NOTE)).toBe(before);
 	expect(jest.getTimerCount()).toBe(0);
+});
+
+it('one that was written over comes back once, without another message', async () => {
+	write('a');
+	await run();
+	overwrite();
+	notices = [];
+	await wait(LOOK_AFTER_MS);
+	expect(textOf('a')).toBe(1);
+	expect(vault.frontmatter(NOTE)).toEqual({ 'papersync-scans': ['a'] });
+	await wait(LOOK_AFTER_MS);
+	expect(notices).toEqual([]);
+	expect(textOf('a')).toBe(1);
+	expect(jest.getTimerCount()).toBe(0);
+});
+
+it('one that is gone again is left out: one message with the note, nothing in Settings, never again', async () => {
+	write('a');
+	await run();
+	overwrite();
+	await wait(LOOK_AFTER_MS);
+	overwrite();
+	notices = [];
+	await wait(LOOK_AFTER_MS);
+	expect(notices).toEqual([STRINGS.NOTICE_GONE_FROM_NOTE('2026-12-23')]);
+	expect(state.snapshot.stuck).toEqual([]);
+	expect(jest.getTimerCount()).toBe(0);
+	notices = [];
+	await run(false);
+	expect(notices).toEqual([STRINGS.NOTICE_NOTHING_NEW]);
+	expect(textOf('a')).toBe(0);
+});
+
+it('each has its own time: one written while another is about to be looked at is not looked at too early', async () => {
+	write('a');
+	await run();
+	await wait(6_000);
+	write('b');
+	await run();
+	await wait(3_000);
+	overwrite(vault.text.get(NOTE)!.replace(/\n\*\*\*\n\nText of b\n/, '').replace('  - b\n', ''));
+	await wait(LOOK_AFTER_MS);
+	expect([textOf('a'), textOf('b')]).toEqual([1, 1]);
+});
+
+it('a clock that is set back does not put it off', async () => {
+	write('a');
+	await run();
+	jest.setSystemTime(Date.now() - 86_400_000);
+	overwrite();
+	await wait(LOOK_AFTER_MS);
+	expect(textOf('a')).toBe(1);
+});
+
+describe('it is made on every way out of a pass', () => {
+	it('also when another look into the folder was asked for meanwhile and found nothing', async () => {
+		write('a');
+		const backend = start();
+		const fetchScan = backend.fetchScan.bind(backend);
+		jest.spyOn(backend, 'fetchScan').mockImplementation(async (ref) => {
+			await engine.forceSyncNow({ quiet: true });
+			return fetchScan(ref);
+		});
+		await run();
+		overwrite();
+		await wait(LOOK_AFTER_MS + 1_000);
+		expect(textOf('a')).toBe(1);
+	});
+
+	it('also when the next look into the folder failed', async () => {
+		write('a');
+		const backend = start();
+		const fetchScan = backend.fetchScan.bind(backend);
+		jest.spyOn(backend, 'fetchScan').mockImplementation(async (ref) => {
+			await engine.forceSyncNow({ quiet: true });
+			jest.spyOn(backend, 'discoverUnsynced').mockRejectedValueOnce(createSyncError('folder_access', 'EIO', true));
+			return fetchScan(ref);
+		});
+		await run();
+		overwrite();
+		await wait(LOOK_AFTER_MS + 1_000);
+		expect(textOf('a')).toBe(1);
+	});
+
+	it('an import that is running goes first', async () => {
+		write('a');
+		const backend = start();
+		await run();
+		overwrite();
+		write('b');
+		let release!: () => void;
+		const fetchScan = backend.fetchScan.bind(backend);
+		jest.spyOn(backend, 'fetchScan').mockImplementationOnce(async (ref) => {
+			await new Promise<void>((resolve) => { release = resolve; });
+			return fetchScan(ref);
+		});
+		const pass = engine.forceSyncNow({ quiet: true });
+		await wait(LOOK_AFTER_MS + 1000);
+		expect(textOf('a')).toBe(0);
+		release();
+		await settle(pass);
+		await wait(LOOK_AFTER_MS);
+		expect([textOf('a'), textOf('b')]).toEqual([1, 1]);
+	});
 });
 
 describe('Obsidian quits in between', () => {
@@ -147,6 +252,35 @@ describe('what the user does in between', () => {
 		expect(jest.getTimerCount()).toBe(0);
 	});
 
+	it('renaming the note is followed: a scan written over there comes back there', async () => {
+		write('a');
+		await run();
+		vault.rename(NOTE, 'Archive/Meeting.md');
+		overwrite('Mine\n', 'Archive/Meeting.md');
+		vault.put(NOTE, 'A new note here\n');
+		await wait(LOOK_AFTER_MS);
+		expect(textOf('a')).toBe(1);
+	});
+
+	it('moving the scan with its name to another note is fine', async () => {
+		write('a');
+		await run();
+		vault.put('Other.md', vault.text.get(NOTE)!);
+		overwrite();
+		await wait(30_000);
+		expect(textOf('a')).toBe(1);
+		expect(notices).not.toContain(STRINGS.NOTICE_GONE_FROM_NOTE('2026-12-23'));
+	});
+
+	it('what Obsidian remembers of the note does not count, only the note', async () => {
+		write('a');
+		await run();
+		overwrite();
+		jest.spyOn(vault, 'frontmatter').mockImplementation(() => ({ 'papersync-scans': ['a'] }));
+		await wait(LOOK_AFTER_MS);
+		expect(textOf('a')).toBe(1);
+	});
+
 	it.each([
 		['deleting the scan file', (): void => fs.rmSync(file('a'))],
 		['stopping sync', (): void => engine.stop()],
@@ -161,13 +295,94 @@ describe('what the user does in between', () => {
 	});
 });
 
+describe('a note whose properties cannot be read', () => {
+	const tasks = (): void => fs.writeFileSync(file('a'), JSON.stringify({
+		version: 1, createdAt: '2026-12-23T14:30:00Z', markdown: '- [ ] Text of a\n- [ ] Two', confidence: 95, provider: 'p', model: 'm', imageFileName: 'a.jpg',
+	}));
+
+	it('has the scan once, also with a task ticked before the look, and no wrong message', async () => {
+		overwrite('---\ntitle: a: b\n---\nMine\n');
+		tasks();
+		await run();
+		vault.text.set(NOTE, vault.text.get(NOTE)!.replace('[ ] Two', '[x] Two'));
+		await wait(60_000);
+		await run();
+		expect(textOf('a')).toBe(1);
+		expect(notices).not.toContain(STRINGS.NOTICE_GONE_FROM_NOTE('2026-12-23'));
+	});
+
+	it('gets a scan back that was written over there, and nothing more is claimed', async () => {
+		const broken = '---\ntitle: a: b\n---\nMine\n';
+		overwrite(broken);
+		tasks();
+		await run();
+		overwrite(broken);
+		await wait(LOOK_AFTER_MS);
+		expect(textOf('a')).toBe(1);
+		overwrite(broken);
+		notices = [];
+		await wait(LOOK_AFTER_MS);
+		expect(notices).toEqual([]);
+		expect(jest.getTimerCount()).toBe(0);
+	});
+
+	it('gets the name when they can be read by then', async () => {
+		overwrite('---\ntitle: a: b\n---\nMine\n');
+		write('a');
+		await run();
+		vault.text.set(NOTE, vault.text.get(NOTE)!.replace('a: b', 'ab'));
+		await wait(LOOK_AFTER_MS);
+		expect(textOf('a')).toBe(1);
+		expect(vault.frontmatter(NOTE)).toEqual({ title: 'ab', 'papersync-scans': ['a'] });
+	});
+});
+
+describe('one with a photo comes back with it', () => {
+	const PHOTO = 'Attachments/papersync-a.jpg';
+	const source = (): string => path.join(dir, 'a.jpg');
+	beforeEach(async () => {
+		write('a');
+		fs.writeFileSync(source(), 'photo');
+		start(new FolderBackend(dir), { ...config, downloadImages: true });
+		await run();
+		overwrite();
+	});
+
+	it.each([['is still there', () => undefined], ['is gone from the folder', () => fs.rmSync(source())]])('when the photo %s: the one in the vault is used', async (_name, change) => {
+		change();
+		await wait(LOOK_AFTER_MS);
+		expect(vault.text.get(NOTE)).toContain(`Text of a\n\n![[${PHOTO}]]\n`);
+		expect([...vault.binary.keys()]).toEqual([PHOTO]);
+	});
+
+	it('when the user deleted it from the vault: it is saved again first', async () => {
+		vault.remove(PHOTO);
+		vault.binary.clear();
+		await wait(LOOK_AFTER_MS);
+		expect(vault.text.get(NOTE)).toContain(`![[${PHOTO}]]`);
+		expect(vault.binary.size).toBe(1);
+	});
+
+	it('not without it when it is nowhere, until it is back', async () => {
+		vault.remove(PHOTO);
+		vault.binary.clear();
+		fs.rmSync(source());
+		const before = vault.snapshot();
+		await wait(120_000);
+		expect(vault.snapshot()).toBe(before);
+		fs.writeFileSync(source(), 'photo');
+		await wait(300_000);
+		expect(vault.text.get(NOTE)).toContain(`![[${PHOTO}]]`);
+	});
+});
+
 describe('the mark in the scan file', () => {
 	it('is tried again by itself when it failed, and the note is not touched, whatever the user did to it', async () => {
 		write('a');
 		const backend = start();
 		const mark = jest.spyOn(backend, 'markSynced').mockRejectedValue(createSyncError('network_timeout', 'no'));
 		await run();
-		await wait(10_000);
+		await wait(LOOK_AFTER_MS);
 		overwrite(); // taken out after it was seen in the note
 		await wait(300_000);
 		expect(mark.mock.calls.length).toBeGreaterThan(2);
@@ -214,6 +429,54 @@ describe('the mark in the scan file', () => {
 		jest.spyOn(backend, 'markSynced').mockRejectedValue(createSyncError('scan_missing', 'gone'));
 		await run();
 		expect(notices).not.toContain(STRINGS.NOTICE_FOLDER_ACCESS);
+	});
+});
+
+describe('when the look cannot be finished', () => {
+	it('it is made later and later, and ends when it could', async () => {
+		write('a');
+		const backend = start();
+		await run();
+		overwrite();
+		const fetchScan = jest.spyOn(backend, 'fetchScan').mockRejectedValue(createSyncError('network_timeout', 'offline'));
+		await wait(LOOK_AFTER_MS + RETRY_SCHEDULE_MS[0] + RETRY_SCHEDULE_MS[1] + 3_000);
+		expect(fetchScan).toHaveBeenCalledTimes(3);
+		fetchScan.mockRestore();
+		await wait(RETRY_SCHEDULE_MS[2] + 1000);
+		expect(textOf('a')).toBe(1);
+		await wait(LOOK_AFTER_MS);
+		expect(jest.getTimerCount()).toBe(0);
+	});
+
+	it('a scan file that is damaged by now ends it', async () => {
+		write('a');
+		const backend = start();
+		await run();
+		overwrite();
+		jest.spyOn(backend, 'fetchScan').mockRejectedValue(createSyncError('schema_mismatch', 'no'));
+		await wait(60_000);
+		expect(jest.getTimerCount()).toBe(0);
+	});
+
+	it('stopping in the middle of it writes nothing', async () => {
+		write('a');
+		const backend = start();
+		await run();
+		overwrite();
+		const fetchScan = backend.fetchScan.bind(backend);
+		jest.spyOn(backend, 'fetchScan').mockImplementation((ref) => { engine.stop(); return fetchScan(ref); });
+		await wait(60_000);
+		expect(vault.text.get(NOTE)).toBe('Mine\n');
+	});
+
+	it('a stopped engine looks no further', async () => {
+		write('a', 'b');
+		const backend = start();
+		await run();
+		overwrite();
+		const fetchScan = jest.spyOn(backend, 'fetchScan').mockImplementation(() => { engine.stop(); return Promise.reject(createSyncError('network_timeout', 'no')); });
+		await wait(60_000);
+		expect(fetchScan).toHaveBeenCalledTimes(1);
 	});
 });
 

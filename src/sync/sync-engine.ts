@@ -1,9 +1,11 @@
 import { App, Notice } from 'obsidian';
+import type { TFile } from 'obsidian';
 import type { ScanListing, SyncBackend, ScanReference } from '@/sync/sync-backend';
 import { NoteCreator } from '@/notes/note-creator';
 import type { NoteCreatorConfig } from '@/notes/note-creator';
 import type { SyncError, SyncErrorType } from '@/errors/sync-error';
-import { StuckScans } from '@/sync/stuck-scans';
+import { StuckScans, isForGood } from '@/sync/stuck-scans';
+import { createSyncError } from '@/errors/sync-error';
 import { ErrorHandler, isSyncError, stateMessageFor } from '@/errors/error-handler';
 import { SyncState } from '@/sync/sync-state';
 import { isOnline } from '@/utils/platform';
@@ -31,6 +33,26 @@ const MISSED_DOWNLOADS_PER_PASS = 3;
 // Which scans the user was told about because their photo is late, in Obsidian's storage
 // for this vault on this computer: a restart does not say it again.
 const TOLD_KEY = 'papersync-photo-told';
+
+// How long after writing a scan its note is looked at once more. Longer than a plugin needs
+// to start on a new note; one that is at work then is waited for.
+export const LOOK_AFTER_MS = 10_000;
+
+// A scan written into a note a moment ago. Another plugin that was filling that note in can
+// put its older copy back, so the note is looked at once more. Only for as long as Obsidian
+// runs: from then on the note's own list is the record.
+interface Look {
+	note: TFile;
+	ref: ScanReference;
+	/** On the clock that runs since the start, which nobody can set back. */
+	due: number;
+	putOff: number;
+	/** Whether it went in with a photo, and where that was saved when this import saved it. */
+	withPhoto: boolean;
+	photo?: string;
+	/** It was gone and has been written once more. */
+	again: boolean;
+}
 
 function earlier(a: string | null, b: string | null | undefined): string | null {
 	return !b ? a : a === null || b < a ? b : a;
@@ -64,6 +86,8 @@ export class SyncEngine {
 	// tried longest ago goes first, so the passes go round all of them.
 	private missedDownloads = new Map<string, number>();
 	private downloadTries = 0;
+	private lookTimer: number | null = null;
+	private readonly looks = new Map<string, Look>();
 	// Written into a note by this engine: never again, whatever becomes of the note.
 	private readonly written = new Set<string>();
 	// In a note, but the scan's own file could not be told so yet.
@@ -150,6 +174,8 @@ export class SyncEngine {
 		this.active = false;
 		this.rerunRequested = false;
 		this.clearRetryTimer();
+		this.clearLookTimer();
+		this.looks.clear();
 		this.unmarked.clear();
 		this.photoWait.pause();
 		window.removeEventListener('online', this.handleOnline);
@@ -202,7 +228,7 @@ export class SyncEngine {
 			logger.error(`Force sync failed: ${syncError.message}`);
 			this.state.recordError(stateMessageFor(syncError));
 		} finally {
-			this.scheduleRetry();
+			this.scheduleNext();
 		}
 	}
 
@@ -324,8 +350,10 @@ export class SyncEngine {
 							}
 							// Decided: a try that fails does not start to wait again.
 							if (downloadImages && image === null) {this.withoutPhoto.add(ref.id);}
-							const { note, added } = await this.noteCreator.createOrAppend(scanFile, image, ref.id);
+							const { note, added, photo } = await this.noteCreator.createOrAppend(scanFile, image, ref.id);
 							this.written.add(ref.id);
+							// Also when the note held it already: what was seen there may be old.
+							this.looks.set(ref.id, { note, ref, due: performance.now() + LOOK_AFTER_MS, putOff: 0, withPhoto: image !== null, photo, again: false });
 							if (added) {addedTo.push(note.path);}
 							await this.mark(ref);
 							this.pendingNetwork.delete(ref.id);
@@ -531,6 +559,68 @@ export class SyncEngine {
 		for (const ref of [...this.unmarked.values()]) {await this.mark(ref);}
 	}
 
+	private async lookAgain(): Promise<void> {
+		// A batch is running: the next look is asked for when it ends.
+		if (!this.state.tryStartSync()) {return;}
+		try {
+			// Stopping sync empties it.
+			for (const [scanId, look] of this.looks) {
+				if (look.due > performance.now()) {continue;}
+				const pause = await this.lookAt(scanId, look).catch((err: unknown) => {
+					const error = this.errorHandler.classify(err);
+					logger.warn(`Could not look after scan ${scanId}: ${error.message}`);
+					return isForGood(error) || error.type === 'scan_missing' ? null : retryPause(look.putOff++);
+				});
+				if (pause === null) {this.looks.delete(scanId);}
+				look.due = performance.now() + (pause ?? 0);
+			}
+		} finally {
+			this.state.setSyncing(false);
+			this.afterBatch();
+		}
+	}
+
+	/** Null when there is nothing more to look for, else how long to wait for the next look. */
+	private async lookAt(scanId: string, look: Look): Promise<number | null> {
+		const { note } = look;
+		// The user deleted the note: that is an answer too.
+		if (this.app.vault.getAbstractFileByPath(note.path) !== note) {return null;}
+		const listed = await this.noteCreator.lists(note, scanId);
+		// What Obsidian remembers of this note itself can be older than the note.
+		if (listed || importedScans(this.app, note).has(scanId)) {return null;}
+		if (look.again) {
+			if (listed === false) {new Notice(STRINGS.NOTICE_GONE_FROM_NOTE(note.basename), 0);}
+			return null;
+		}
+		logger.warn(`Scan ${scanId} is no longer in ${note.path}, writing it again`);
+		const scanFile = await this.backend.fetchScan(look.ref);
+		// The photo is in the vault already, whatever became of it at the source.
+		const saved = look.photo !== undefined && this.app.vault.getAbstractFileByPath(look.photo) !== null ? look.photo : null;
+		const photo = look.withPhoto ? saved ?? await this.fetchPhoto(look.ref) : null;
+		if (look.withPhoto && photo === null) {throw createSyncError('folder_access', `The photo of ${scanId} is gone`, true);}
+		if (!this.active) {return null;}
+		const result = await this.noteCreator.createOrAppend(scanFile, photo, scanId, true);
+		if (!result.added) {return null;}
+		Object.assign(look, { note: result.note, photo: result.photo, putOff: 0, again: true });
+		return LOOK_AFTER_MS;
+	}
+
+	private scheduleLook(): void {
+		if (this.lookTimer !== null || this.looks.size === 0) {return;}
+		const due = Math.min(...[...this.looks.values()].map((look) => look.due));
+		this.lookTimer = window.setTimeout(() => {
+			this.lookTimer = null;
+			void this.lookAgain();
+		}, Math.max(0, due - performance.now()));
+	}
+
+	private clearLookTimer(): void {
+		if (this.lookTimer !== null) {
+			window.clearTimeout(this.lookTimer);
+			this.lookTimer = null;
+		}
+	}
+
 	// Retry in Settings: try every scan that did not import, also those a Drive listing
 	// is past.
 	async retryStuck(): Promise<void> {
@@ -563,7 +653,7 @@ export class SyncEngine {
 	private handleEmptyPoll(listing: ScanListing): void {
 		this.pollFailures = 0;
 		const waited = this.pendingNetwork.size + this.photoWait.count > 0;
-		void this.nothingListed(listing).then(() => this.scheduleRetry());
+		void this.nothingListed(listing).then(() => this.scheduleNext());
 		if (this.state.status === 'error' || waited) {
 			this.state.recordSyncCompleted(0);
 		}
@@ -577,11 +667,16 @@ export class SyncEngine {
 			void this.forceSyncNow({ quiet: true });
 			return;
 		}
+		this.scheduleNext();
+	}
+
+	private scheduleNext(): void {
+		if (!this.active) {return;}
 		this.scheduleRetry();
+		this.scheduleLook();
 	}
 
 	private scheduleRetry(): void {
-		if (!this.active) {return;}
 		if ((this.retryLater.size === 0 && this.unmarked.size === 0) || this.backend.polls) {
 			this.clearRetryTimer();
 			this.retryStep = 0;
