@@ -231,6 +231,8 @@ export class SyncEngine {
 			}
 
 			let synced = 0;
+			// Scans that failed in this pass (each already announced by name or reason).
+			let failed = 0;
 			// The persisted cursor must never advance up to OR past the earliest FAILED
 			// scan's createdTime: Drive discovery re-queries `createdTime > cursor`, and a
 			// failed ref lives only in in-memory pendingNetwork (lost on reload). Advancing
@@ -314,6 +316,7 @@ export class SyncEngine {
 					});
 
 					// The error handler already surfaced the failure's notice.
+					if (result === null) {failed++;}
 					const gaveUp = failure as SyncError | null;
 					if (result === null && gaveUp && !gaveUp.retriable && PERMANENT_SCAN_ERRORS.has(gaveUp.type)) {
 						this.permanentFailures.set(ref.id, ref.revision ?? '');
@@ -382,14 +385,11 @@ export class SyncEngine {
 				new Notice(STRINGS.NOTICE_WAITING_FOR_DOWNLOAD(this.pendingNetwork.size));
 			} else {
 				this.state.recordSyncCompleted(this.companionGrace.pendingCount);
-				// A manual Sync now that imported nothing still answers the user (this
-				// branch means nothing failed): scans waiting for their photo, or nothing new.
-				if (manual && synced === 0) {
-					new Notice(
-						this.companionGrace.pendingCount > 0
-							? STRINGS.NOTICE_WAITING_FOR_DOWNLOAD(this.companionGrace.pendingCount)
-							: STRINGS.NOTICE_NOTHING_NEW
-					);
+				// A manual Sync now that imported nothing still answers the user: scans
+				// waiting for their photo, files skipped for good in an earlier pass, or
+				// nothing new. A failure in this pass already showed its own notice.
+				if (manual && synced === 0 && failed === 0) {
+					new Notice(this.nothingImportedNotice());
 				}
 			}
 			this.errorHandler.resetRetries();
@@ -398,6 +398,15 @@ export class SyncEngine {
 			this.state.setSyncing(false);
 			this.afterBatch();
 		}
+	}
+
+	private nothingImportedNotice(): string {
+		if (this.companionGrace.pendingCount > 0) {
+			return STRINGS.NOTICE_WAITING_FOR_DOWNLOAD(this.companionGrace.pendingCount);
+		}
+		return this.permanentFailures.size > 0
+			? STRINGS.NOTICE_NOTHING_NEW_SKIPPED(this.permanentFailures.size)
+			: STRINGS.NOTICE_NOTHING_NEW;
 	}
 
 	private failedForGood(ref: ScanReference): boolean {

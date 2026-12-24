@@ -152,16 +152,30 @@ describe('FolderBackend.discoverUnsynced', () => {
 		expect(refs[0].imagePath).toBe('');
 	});
 
-	it('tolerates corrupt JSON files without crashing the discovery loop', async () => {
+	it.each([['truncated', '{ not valid json'], ['empty', ''], ['null', 'null']])('lists a damaged scan JSON (%s) beside a good one, so fetchScan can report it', async (_kind, content) => {
 		const goodBase = '2026-06-06-160000';
 		writeScanJson(tmp, goodBase, { ...baseScan, imageFileName: `${goodBase}.jpg` });
 		writeBlob(tmp, `${goodBase}.jpg`);
-
-		fs.writeFileSync(path.join(tmp, 'corrupt.json'), '{ not valid json');
+		fs.writeFileSync(path.join(tmp, 'damaged.json'), content);
 
 		const refs = await backend.discoverUnsynced();
-		expect(refs).toHaveLength(1);
-		expect(refs[0].id).toBe(goodBase);
+		expect(refs.map((r) => r.id).sort()).toEqual([goodBase, 'damaged']);
+		await expect(backend.fetchScan(refs.find((r) => r.id === 'damaged')!)).rejects.toMatchObject({ type: 'schema_mismatch' });
+	});
+
+	it('leaves out a scan whose content cannot be read right now (offloaded, offline)', async () => {
+		writeScanJson(tmp, 'offloaded', { ...baseScan, imageFileName: 'offloaded.jpg' });
+		const spy = jest.spyOn(fs.promises, 'readFile').mockRejectedValue(Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }));
+		try {
+			expect(await backend.discoverUnsynced()).toEqual([]);
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
+	it('ignores hidden files such as the ._ companions macOS writes on exFAT drives', async () => {
+		fs.writeFileSync(path.join(tmp, '._2026-06-06-160000.json'), Buffer.from([0x00, 0x05, 0x16, 0x07]));
+		expect(await backend.discoverUnsynced()).toEqual([]);
 	});
 
 	it('returns multiple refs for multiple paired scans', async () => {

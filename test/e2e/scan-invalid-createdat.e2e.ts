@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { configureFolderBackend, vaultBasePath, writeScan, syncNow, waitForNotes, isoStamp } from './helpers';
+import { configureFolderBackend, vaultBasePath, writeScan, syncNow, switchToMainWindow, waitForNotes, isoStamp } from './helpers';
 
 // Regression lock for the createdAt -> z.iso.datetime() tightening: a non-parseable
 // createdAt must be rejected as a schema mismatch (no note, no "Invalid date" /
@@ -61,5 +61,29 @@ describe('Invalid createdAt rejection', function () {
 
 		const badJson = JSON.parse(fs.readFileSync(path.join(dir, `${badId}.json`), 'utf-8'));
 		expect(badJson.synced).not.toBe(true);
+	});
+
+	it('names a scan file that was cut off instead of saying everything is synced', async function () {
+		const cutId = `cut-${isoStamp()}`;
+		fs.writeFileSync(path.join(dir, `${cutId}.json`), '{"version":1,"createdAt":"2026-01');
+		// A notice shows in the window that was last active, which can be the
+		// first-run Settings window of the clean vault, so look in all of them.
+		const noticesNow = async (): Promise<string[]> => {
+			const texts: string[] = [];
+			for (const handle of await browser.getWindowHandles()) {
+				await browser.switchToWindow(handle);
+				texts.push(...await browser.execute(() =>
+					Array.from(document.querySelectorAll('.notice')).map((n) => n.textContent ?? '')));
+			}
+			await switchToMainWindow();
+			return texts;
+		};
+
+		await syncNow();
+
+		await browser.waitUntil(async () => (await noticesNow()).some((n) => n.includes(`${cutId}.json`)), {
+			timeout: 20_000, interval: 200, timeoutMsg: 'no notice named the damaged scan file',
+		});
+		expect((await noticesNow()).join('\n')).not.toContain('all synced');
 	});
 });

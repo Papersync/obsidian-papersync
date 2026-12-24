@@ -19,6 +19,11 @@ describe('STRINGS template functions', () => {
 		expect(STRINGS.NOTICE_NOTHING_NEW).toBe('Papersync: all synced, nothing new');
 	});
 
+	it('NOTICE_NOTHING_NEW_SKIPPED counts the files that cannot be imported', () => {
+		expect(STRINGS.NOTICE_NOTHING_NEW_SKIPPED(1)).toBe("Papersync: nothing new. 1 scan file can't be imported");
+		expect(STRINGS.NOTICE_NOTHING_NEW_SKIPPED(2)).toBe("Papersync: nothing new. 2 scan files can't be imported");
+	});
+
 	it('NOTICE_WAITING_FOR_DOWNLOAD names the plugin and pluralises the count', () => {
 		expect(STRINGS.NOTICE_WAITING_FOR_DOWNLOAD(3)).toBe('Papersync: 3 scans waiting for download');
 		expect(STRINGS.NOTICE_WAITING_FOR_DOWNLOAD(1)).toBe('Papersync: 1 scan waiting for download');

@@ -5,6 +5,7 @@ import * as obsidian from 'obsidian';
 import { SyncEngine } from '@/sync/sync-engine';
 import { SyncState } from '@/sync/sync-state';
 import { ErrorHandler } from '@/errors/error-handler';
+import { createSyncError } from '@/errors/sync-error';
 import { STRINGS } from '@/utils/strings';
 import type { SyncBackend, ScanReference } from '@/sync/sync-backend';
 import type { ScanFile } from '@/validation/scan-file-schema';
@@ -168,6 +169,16 @@ describe('syncing notice counts only scans that will do work', () => {
 		const { engine } = engineFor(backend);
 		await engine.forceSyncNow();
 		expect(notices).toEqual([STRINGS.NOTICE_SYNCING(1), STRINGS.NOTICE_WAITING_FOR_DOWNLOAD(1)]);
+		engine.stop();
+	});
+
+	it('a manual Sync now whose only scan failed shows that failure, not "all synced"', async () => {
+		const { backend, refs } = makeDrive();
+		refs.splice(0, 1);
+		backend.fetchScan = jest.fn(() => Promise.reject(createSyncError('folder_access', 'EACCES')));
+		const { engine } = engineFor(backend);
+		await engine.forceSyncNow();
+		expect(notices).toEqual([STRINGS.NOTICE_SYNCING(1), STRINGS.NOTICE_FOLDER_ACCESS]);
 		engine.stop();
 	});
 });
