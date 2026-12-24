@@ -91,6 +91,15 @@ describe('starting after an upgrade from 0.1.8', () => {
 		expect(device[CONNECTION]).toMatchObject({ backendType: 'drive', lastSyncTimestamp: '' });
 	});
 
+	it('a Drive sign-in this computer lost is a lost sign-in, not another computer\'s', async () => {
+		const { plugin, startSync } = boot(from018({ backendType: 'drive' }), {}, '');
+		(plugin.app as unknown as { secretStorage: SecretStorage }).secretStorage.setSecret(OAUTH_TOKEN_SECRET_ID, '');
+		await start(plugin);
+		expect(plugin.isNewComputer).toBe(false);
+		expect(plugin.settings).toMatchObject({ backendType: 'drive', setupComplete: true });
+		expect(startSync).toHaveBeenCalledTimes(1);
+	});
+
 	it('a folder on an unplugged drive is still watched, and becomes this computer\'s once it syncs', async () => {
 		const { plugin, device, startSync } = boot(from018({ backendType: 'folder', folderPath: path.join(dir, 'unplugged') }));
 		await start(plugin);
@@ -127,6 +136,24 @@ describe('the second computer', () => {
 		await start(plugin);
 		expect(plugin.isNewComputer).toBe(true);
 		expect(plugin.settings).toMatchObject({ ...SHARED, setupComplete: false });
+	});
+
+	it('the only computer is not called new after it chose where scans go', async () => {
+		const { plugin, disk } = boot(null);
+		await start(plugin);
+		Object.assign(plugin.settings, { saveTo: 'custom', customFolder: 'Diary' });
+		await plugin.saveSettings();
+		expect(plugin.isNewComputer).toBe(false);
+		const { plugin: again } = boot(disk.file, { [CONNECTION]: plugin.app.loadLocalStorage(CONNECTION) as unknown });
+		await start(again);
+		expect(again.isNewComputer).toBe(false);
+	});
+
+	it('enabling it by hand without a settings file forgets an earlier install', async () => {
+		const { plugin, device } = boot(null, { [CONNECTION]: { setupComplete: true, backendType: 'folder', folderPath: dir } });
+		await start(plugin);
+		plugin.onUserEnable();
+		expect(device[CONNECTION]).toMatchObject({ setupComplete: false, backendType: 'none' });
 	});
 
 	it('is not called new after storage was changed on purpose', async () => {
@@ -198,6 +225,38 @@ describe('settings edited on another computer while Obsidian runs', () => {
 
 		expect(plugin.hasTemplateConflict).toBe(false);
 		expect(disk.file).toMatchObject({ templateString: DEFAULT_SETTINGS.templateString });
+	});
+
+	it('Reset on the other computer: scans go where Settings says, at once', async () => {
+		const { plugin, disk } = boot(from018({ backendType: 'folder', folderPath: dir }));
+		(plugin.app as unknown as { plugins: unknown }).plugins = {
+			enabledPlugins: new Set(['periodic-notes']),
+			getPlugin: () => ({ settings: { daily: { enabled: true, folder: 'PN', format: 'YYYY-MM-DD' } } }),
+		};
+		await start(plugin);
+		plugin.syncEngine = { stop: jest.fn() } as never;
+		disk.file = { ...(disk.file as object), saveTo: '', customFolder: 'Papersync' };
+		await plugin.onExternalSettingsChange();
+		expect(plugin.engineConfig).toMatchObject({ saveTo: 'custom', customFolder: 'PN' });
+		expect(plugin.scanDestination()).toMatchObject({ saveTo: 'custom', customFolder: 'PN' });
+	});
+
+	it('says once that settings cannot be saved, keeps using them, and saves them when it can', async () => {
+		const { plugin, disk } = boot(from018({ backendType: 'folder', folderPath: dir }));
+		await start(plugin);
+		const { saveData } = plugin;
+		plugin.saveData = () => Promise.resolve(); // Obsidian swallows the error
+		plugin.settings.templateString = 'NEW EDIT';
+		await plugin.saveSettings();
+		await jest.advanceTimersByTimeAsync(25_000);
+		expect(notices).toEqual([STRINGS.NOTICE_SETTINGS_UNSAVED]);
+		expect(plugin.engineConfig.templateString).toBe('NEW EDIT');
+
+		plugin.saveData = saveData;
+		await jest.advanceTimersByTimeAsync(10_000);
+		expect(disk.file).toMatchObject({ templateString: 'NEW EDIT' });
+		await jest.advanceTimersByTimeAsync(60_000);
+		expect(notices).toHaveLength(1);
 	});
 
 	it('first setup does not guess where scans go when another computer just said it', async () => {
@@ -275,6 +334,8 @@ describe('a settings file that is not there yet', () => {
 		disk.file = { ...SHARED };
 		await plugin.onExternalSettingsChange();
 		expect(plugin.settings).toMatchObject({ customFolder: 'Typed', templateString: 'FROM THE VAULT' });
+		expect(disk.file).toEqual(SHARED);
+		await plugin.saveSettings();
 		expect(disk.file).toMatchObject({ customFolder: 'Typed', templateString: 'FROM THE VAULT' });
 	});
 

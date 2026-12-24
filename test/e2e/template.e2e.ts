@@ -1,24 +1,12 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { configureFolderBackend, vaultBasePath, openPluginSettings, closeSettings, focusSettingsUI, switchToMainWindow, writeScan, triggerSyncNow, waitForNotes, isoStamp } from './helpers';
+import { configureFolderBackend, vaultBasePath, openPluginSettings, closeSettings, focusSettingsUI, switchToMainWindow, writeScan, triggerSyncNow, waitForNotes, isoStamp, leaveField } from './helpers';
 
 // The Template section only renders once a backend is connected, so this spec
 // connects the folder backend itself rather than skipping when it happens to
 // find one. It previously gated on `text.includes('Change storage')` and called
 // this.skip() — a condition a clean test vault never satisfies, so all three
 // tests silently never ran while the suite still reported the file as passed.
-
-// Leave a settings field the way a user does, by clicking elsewhere (its row's
-// label). A WebDriver Tab key does not move focus on the Electron 28 row, so it
-// cannot stand in for leaving the field.
-// `name` is a setting's visible name, or a CSS selector for its row (starting with '.').
-async function leaveField(name: string): Promise<void> {
-	const row = name.startsWith('.') ? browser.$(name) : browser.$(`.setting-item*=${name}`);
-	await (await row.$('.setting-item-name')).click();
-	await browser.waitUntil(async () => browser.execute(() => document.activeElement?.tagName !== 'INPUT'), {
-		timeout: 3000, interval: 100, timeoutMsg: `focus never left the ${name} field`,
-	});
-}
 
 describe('Template editor', function () {
 	const SCANS = 'Papersync-template-scans';

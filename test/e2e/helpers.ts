@@ -94,6 +94,35 @@ export async function openPluginSettings(): Promise<void> {
 	}
 }
 
+// Right after the settings window opened, Electron 28 can drop the first keys the
+// driver sends: no input event reaches the page. Type until the field holds the text.
+export async function typeInto(selector: string, value: string): Promise<void> {
+	await browser.waitUntil(async () => {
+		// Selected and typed over, as a user does it. WebDriver's own "clear" would leave
+		// the field in between, which counts as a finished edit.
+		await browser.execute((s: string) => {
+			const field = document.querySelector<HTMLInputElement>(s);
+			field?.focus();
+			field?.select();
+		}, selector);
+		const input = await browser.$(selector);
+		await input.addValue(value);
+		return (await input.getValue()) === value;
+	}, { timeout: 5000, interval: 200, timeoutMsg: `"${value}" never arrived in ${selector}` });
+}
+
+// Leave a settings field the way a user does, by clicking elsewhere (its row's
+// label). A WebDriver Tab key does not move focus on the Electron 28 row, so it
+// cannot stand in for leaving the field.
+// `name` is a setting's visible name, or a CSS selector for its row (starting with '.').
+export async function leaveField(name: string): Promise<void> {
+	const row = name.startsWith('.') ? browser.$(name) : browser.$(`.setting-item*=${name}`);
+	await (await row.$('.setting-item-name')).click();
+	await browser.waitUntil(async () => browser.execute(() => document.activeElement?.matches('input, textarea') !== true), {
+		timeout: 3000, interval: 100, timeoutMsg: `focus never left the ${name} field`,
+	});
+}
+
 // Close Settings if a failed test left them open, so one red stays one red
 // instead of failing every later test that opens Settings (2026-11-10, master
 // e2e: one paint timeout became six failures in drive-oauth-sync).
@@ -210,7 +239,7 @@ export async function forgetConnection(): Promise<void> {
 		} }).app;
 		await app.plugins.disablePlugin('papersync');
 		app.saveLocalStorage('papersync-connection', null);
-		app.saveLocalStorage('papersync-welcomed', null);
+		for (const key of ['papersync-welcomed', 'papersync-template-draft', 'papersync-unmarked']) {app.saveLocalStorage(key, null);}
 	});
 }
 

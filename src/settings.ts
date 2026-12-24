@@ -61,6 +61,8 @@ const PRIOR_ENTRY_MD = '*...your earlier notes from today...*';
 // one saves the image but leaves the ![[ ]] embed unresolved.
 const RESERVED_WIKILINK_CHARS = /[#|[\]]/;
 
+const TEXT_FIELD = 'textarea, input[type="text"], input:not([type])';
+
 const DAILY_NOTES_OFF_HINT = 'Turn on Daily notes in Obsidian to use this';
 
 function templateEmbedsImage(template: string): boolean {
@@ -198,6 +200,9 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 	private shownStuck: boolean | null = null;
 	private editingTemplate = false;
 	private updateWhenLeft = false;
+	// Text was typed that is not finished yet.
+	private typing = false;
+	private pointerDown = false;
 	// The Save scans to row's live parts, while that row is rendered.
 	private destinationUI: {
 		descText: HTMLElement;
@@ -210,23 +215,42 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 	constructor(app: App, plugin: PaperSyncPlugin) {
 		super(app, plugin);
 		this.plugin = plugin;
-		// Edits are saved per keystroke, but the sync engine only sees finished ones
-		// (see PaperSyncPlugin.commitSettings). 'change' fires when a text field or the
-		// template editor is left or Enter is pressed; focusout also covers leaving a
-		// field unchanged-looking, e.g. by switching windows. hide() commits the rest.
-		const commit = (): void => {
-			this.plugin.commitSettings();
-		};
-		plugin.registerDomEvent(this.containerEl, 'change', commit);
-		plugin.registerDomEvent(this.containerEl, 'focusout', () => {
-			commit();
-			if (this.updateWhenLeft) {
-				// After the focus has moved, so the field being entered is not replaced.
-				window.setTimeout(() => {
-					if (this.updateWhenLeft) {this.update();}
-				}, 0);
-			}
+		// Keystrokes only change the settings in memory. An edit is used and shared with
+		// the vault when it is finished: 'change' fires when a text field or the template
+		// editor is left or Enter is pressed; focusout also covers leaving a field
+		// unchanged-looking, e.g. by switching windows. hide() finishes the rest.
+		plugin.registerDomEvent(this.containerEl, 'input', (event) => {
+			if ((event.target as Element).matches(TEXT_FIELD)) {this.typing = true;}
 		});
+		plugin.registerDomEvent(this.containerEl, 'change', () => this.finishEdit());
+		plugin.registerDomEvent(this.containerEl, 'focusout', () => {
+			this.finishEdit();
+			if (this.updateWhenLeft) {this.repaintAfterClick();}
+		});
+		plugin.registerDomEvent(this.containerEl, 'pointerdown', () => {
+			this.pointerDown = true;
+			this.containerEl.win.addEventListener('pointerup', () => { this.pointerDown = false; }, { once: true, capture: true });
+		}, { capture: true });
+	}
+
+	private finishEdit(): void {
+		this.typing = false;
+		this.plugin.saveSettings().catch(console.error);
+	}
+
+	// A field is often left by pressing a button. Replacing that button between press
+	// and release would swallow the click, so the repaint waits for the release.
+	private repaintAfterClick(): void {
+		const repaint = (): void => {
+			window.setTimeout(() => {
+				if (this.updateWhenLeft) {this.update();}
+			}, 0);
+		};
+		if (this.pointerDown) {
+			this.containerEl.win.addEventListener('pointerup', repaint, { once: true });
+		} else {
+			repaint();
+		}
 	}
 
 	// Typed in the template editor since Settings opened (or since a conflict was
@@ -236,13 +260,20 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 	}
 
 	// Repaints every row. Obsidian calls it too, when data.json changed on disk, which
-	// can be at any moment: never under a text field the user is typing in.
+	// can be at any moment: never under a field with unfinished text in it. A field that
+	// was only clicked into is repainted, or it would go on showing a value that is no
+	// longer true and save it with the next keystroke.
 	update(): void {
-		const active = this.containerEl.doc.activeElement;
-		const typing = active !== null && this.containerEl.contains(active)
-			&& active.matches('textarea, input[type="text"], input:not([type])');
-		this.updateWhenLeft = typing;
-		if (!typing) {super.update();}
+		this.updateWhenLeft = this.typing;
+		if (!this.typing) {this.repaint();}
+	}
+
+	private repaint(): void {
+		this.updateWhenLeft = false;
+		const fields = (): HTMLElement[] => Array.from(this.containerEl.querySelectorAll(TEXT_FIELD));
+		const focused = fields().indexOf(this.containerEl.doc.activeElement as HTMLElement);
+		super.update();
+		if (focused !== -1) {fields()[focused]?.focus();}
 	}
 
 	updateSyncState(): void {
@@ -359,8 +390,7 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 	// re-rendered. For a change that only flips which rows show, use
 	// swapFolderState() instead.
 	private refresh(): void {
-		this.updateWhenLeft = false;
-		super.update();
+		this.repaint();
 	}
 
 	// The template changed on disk while it is being edited here: show the choice
@@ -442,14 +472,12 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 
 	private async setDownloadImages(value: boolean): Promise<void> {
 		this.plugin.settings.downloadImages = value;
-		await this.plugin.saveSettings();
-		this.plugin.commitSettings(); // a toggle is a finished edit
+		await this.plugin.saveSettings(); // a toggle is a finished edit
 		this.refresh();
 	}
 
 	// Tear down the template preview's render component when the tab closes.
 	hide(): void {
-		this.editingTemplate = false;
 		this.updateWhenLeft = false;
 		// Closed: state updates must not re-render into (or write into) a hidden tab.
 		this.syncButton = null;
@@ -458,7 +486,8 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 		this.shownStuck = null;
 		this.teardownPreview();
 		// Settings closed: whatever is in the fields now is final.
-		this.plugin.commitSettings();
+		this.finishEdit();
+		this.editingTemplate = false;
 	}
 
 	// Shared by hide() and the template row's cleanup callback: the
@@ -470,10 +499,6 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 		if (this.previewDebounce !== null) {
 			window.clearTimeout(this.previewDebounce);
 			this.previewDebounce = null;
-			// The debounce is also what persists template edits. Flush, don't drop:
-			// closing the settings (or a re-render) within 250 ms of a keystroke used
-			// to leave that edit in memory only.
-			this.plugin.saveSettings().catch(console.error);
 		}
 	}
 
@@ -691,7 +716,6 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 			}
 			this.previewDebounce = window.setTimeout(() => {
 				this.previewDebounce = null;
-				this.plugin.saveSettings().catch(console.error);
 				renderPreview();
 				// The Sync section's "Template still embeds the scan image" row reads
 				// the template in its visible(), and Obsidian cannot see this textarea
@@ -764,7 +788,10 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 			default:
 				return;
 		}
-		await this.plugin.saveSettings();
+		// While the field has the focus its text is unfinished; leaving it saves.
+		if (!this.containerEl.doc.activeElement?.matches(TEXT_FIELD)) {
+			await this.plugin.saveSettings();
+		}
 	}
 
 	// The mode that applies now: core Daily notes is read live, so turning it off
@@ -774,10 +801,9 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 	}
 
 	// Editing one part of a destination that is still a guess keeps the parts the
-	// user saw, so the whole of it becomes the saved choice.
-	private async editDestination(patch: Partial<ScanDestination>): Promise<void> {
+	// user saw, so the whole of it becomes the choice.
+	private editDestination(patch: Partial<ScanDestination>): void {
 		Object.assign(this.plugin.settings, this.plugin.scanDestination(), patch);
-		await this.plugin.saveSettings();
 	}
 
 	// Paints the Save scans to row from the current settings and Daily notes state:
@@ -963,8 +989,8 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 					const dailyOption = dropdown.selectEl.querySelector<HTMLOptionElement>('option[value="daily"]');
 					this.destinationUI = { descText, previewLabel, previewPath, dropdown: dropdown.selectEl, dailyOption };
 					dropdown.onChange(asyncHandler(async (value) => {
-						await this.editDestination({ saveTo: value === 'daily' ? 'daily' : 'custom' });
-						this.plugin.commitSettings(); // a dropdown pick is a finished edit
+						this.editDestination({ saveTo: value === 'daily' ? 'daily' : 'custom' });
+						await this.plugin.saveSettings(); // a dropdown pick is a finished edit
 						// Shows or hides the Folder and File name rows: a visibility
 						// change only, no re-render.
 						this.refreshDomState();
@@ -990,10 +1016,10 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 					text
 						.setPlaceholder(DEFAULT_CUSTOM_FOLDER)
 						.setValue(this.plugin.scanDestination().customFolder)
-						.onChange(asyncHandler(async (value) => {
-							await this.editDestination({ customFolder: value });
+						.onChange((value) => {
+							this.editDestination({ customFolder: value });
 							this.updateDestinationUI();
-						}))
+						})
 				);
 			},
 		});
@@ -1010,10 +1036,10 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 					text
 						.setPlaceholder(DEFAULT_CUSTOM_FILE_NAME)
 						.setValue(this.plugin.scanDestination().customFileName)
-						.onChange(asyncHandler(async (value) => {
-							await this.editDestination({ customFileName: value });
+						.onChange((value) => {
+							this.editDestination({ customFileName: value });
 							this.updateDestinationUI();
-						}))
+						})
 				);
 			},
 		});

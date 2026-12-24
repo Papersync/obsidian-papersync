@@ -2,7 +2,7 @@ import { Notice, Plugin, requireApiVersion } from 'obsidian';
 import { DEFAULT_SETTINGS, PaperSyncSettingTab } from '@/settings';
 import type { PluginSettings } from '@/settings';
 import { SettingsStore } from '@/settings-store';
-import type { SharedSettings } from '@/settings-store';
+import type { FileResult } from '@/settings-store';
 import { setDebugLogging, logger } from '@/utils/logger';
 import { errorMessage } from '@/utils/error-message';
 import { isExistingDirectory } from '@/utils/fs';
@@ -29,7 +29,10 @@ declare const __DEV_MODE__: boolean;
 
 // Keys in Obsidian's storage for this vault on this computer.
 const CONNECTION_KEY = 'papersync-connection';
+const DRAFT_KEY = 'papersync-template-draft';
 const WELCOMED_KEY = 'papersync-welcomed';
+
+const SAVE_RETRY_MS = 10_000;
 
 // A read-through view of the committed settings, so the engine always sees the
 // latest commit without being handed a new object.
@@ -51,11 +54,15 @@ export default class PaperSyncPlugin extends Plugin {
 		writeFile: (data) => this.saveData(data),
 		keepUnreadableFile: () => this.keepUnreadableFile(),
 		readDevice: () => this.app.loadLocalStorage(CONNECTION_KEY) as unknown,
+		readDraft: () => this.app.loadLocalStorage(DRAFT_KEY) as unknown,
+		writeDraft: (template) => this.app.saveLocalStorage(DRAFT_KEY, template),
 		writeDevice: (connection) => this.app.saveLocalStorage(CONNECTION_KEY, connection),
 		dailyNotes: () => getDailyNotesConfig(this.app),
 		isEditingTemplate: () => this.settingsTab?.isEditingTemplate ?? false,
 	});
 	private conflictAnnounced = false;
+	private saveRetry: number | null = null;
+	private saveFailed = false;
 	oauthManager: OAuthManager | null = null;
 	syncEngine: SyncEngine | null = null;
 	// What the sync engine reads. Settings edits land in `settings` on every
@@ -123,12 +130,25 @@ export default class PaperSyncPlugin extends Plugin {
 			});
 		}
 
+		// Quitting does not leave the field being typed in, and does not unload plugins.
+		this.registerEvent(this.app.workspace.on('quit', (tasks) => tasks.addPromise(this.saveSettings())));
+
 		void this.initAsync();
 		logger.info('Plugin loaded');
 	}
 
+	// The user turned the plugin on, as opposed to Obsidian starting with it.
+	onUserEnable(): void {
+		this.store.startFresh(this.settings);
+	}
+
 	onunload(): void {
+		this.saveSettings().catch(console.error);
 		this.unloaded = true;
+		if (this.saveRetry !== null) {
+			window.clearTimeout(this.saveRetry);
+			this.saveRetry = null;
+		}
 		if (this.firstRunTimeout !== null) {
 			window.clearTimeout(this.firstRunTimeout);
 			this.firstRunTimeout = null;
@@ -162,42 +182,71 @@ export default class PaperSyncPlugin extends Plugin {
 	// note with a half-typed template or into a half-typed folder, then mark the
 	// scan synced for good.
 	commitSettings(): void {
-		this.committed = { ...this.settings, ...this.store.heldValues };
+		Object.assign(this.committed, this.settings, this.store.heldValues);
 		this.driveBackend?.reschedule();
 	}
 
+	// A finished edit: used from the next scan on, and shared with the vault. Another
+	// computer uses what arrives there at once, so half-typed text must never be saved.
 	async saveSettings(): Promise<void> {
+		this.commitSettings();
 		this.store.saveDevice(this.settings);
-		this.applyShared(await this.store.saveShared(this.settings));
+		this.afterFile(await this.store.saveShared(this.settings, this.committed));
 	}
 
 	// Obsidian calls this when data.json changed on disk: another computer's edit
 	// arrived with the vault. It repaints the settings tab itself afterwards.
 	async onExternalSettingsChange(): Promise<void> {
-		const { changed, late } = await this.store.mergeFile(this.settings);
-		this.applyShared(changed);
-		// The file only arrived now: start as if it had been there from the beginning.
-		if (late && this.settings.setupComplete && !this.syncEngine && !this.unloaded) {
+		this.afterFile(await this.store.mergeFile(this.settings, this.committed));
+	}
+
+	private afterFile({ changed, connected, saved }: FileResult): void {
+		if (this.unloaded) {return;}
+		this.announceConflict();
+		if (saved) {
+			this.saveFailed = false;
+		} else {
+			this.retrySave();
+		}
+		if (Object.keys(changed).length > 0) {
+			logger.info(`Settings changed on another computer: ${Object.keys(changed).join(', ')}`);
+			// Reset on another computer leaves the destination open. The one Settings shows
+			// is the one to use, at once: sync may be running.
+			if (this.settings.saveTo === '' && this.syncEngine) {
+				Object.assign(this.settings, this.scanDestination());
+				this.saveSettings().catch(console.error);
+			}
+			this.driveBackend?.reschedule();
+			this.settingsTab?.update();
+		}
+		// The settings file only became readable now: start as if it had been there from
+		// the beginning.
+		if (connected && !this.syncEngine) {
 			logger.info('The settings file arrived');
-			this.commitSettings();
 			this.restoreConnection();
 		}
 	}
 
-	// Values that came from another computer are finished edits: the engine uses them
-	// from the next scan on. Anything still being typed here stays uncommitted.
-	private applyShared(changed: Partial<SharedSettings>): void {
+	private announceConflict(): void {
 		if (this.store.templateConflict && !this.conflictAnnounced) {
 			// Not for good: it would cover the choice itself. The row in Settings stays.
 			new Notice(STRINGS.NOTICE_TEMPLATE_CONFLICT, 10_000);
 			this.settingsTab?.showTemplateConflict();
 		}
 		this.conflictAnnounced = this.store.templateConflict;
-		if (Object.keys(changed).length === 0) {return;}
-		logger.info(`Settings changed on another computer: ${Object.keys(changed).join(', ')}`);
-		Object.assign(this.committed, changed);
-		this.driveBackend?.reschedule();
-		this.settingsTab?.update();
+	}
+
+	// The edit is in use and still unsaved: say it once, and go on trying.
+	private retrySave(): void {
+		if (this.saveRetry !== null) {return;}
+		if (!this.saveFailed) {
+			new Notice(STRINGS.NOTICE_SETTINGS_UNSAVED, 10_000);
+		}
+		this.saveFailed = true;
+		this.saveRetry = window.setTimeout(() => {
+			this.saveRetry = null;
+			this.store.saveShared(this.settings, this.committed).then((result) => this.afterFile(result)).catch(console.error);
+		}, SAVE_RETRY_MS);
 	}
 
 	private async keepUnreadableFile(): Promise<void> {
@@ -216,14 +265,13 @@ export default class PaperSyncPlugin extends Plugin {
 	// included.
 	async replaceSettings(settings: PluginSettings): Promise<void> {
 		this.store.resolveTemplate(this.settings, 'mine');
-		this.settings = settings;
+		Object.assign(this.settings, settings);
 		await this.saveSettings();
 	}
 
 	async resolveTemplateConflict(keep: 'mine' | 'other'): Promise<void> {
 		this.store.resolveTemplate(this.settings, keep);
 		await this.saveSettings();
-		this.commitSettings();
 	}
 
 	// The vault was set up on another computer, but this one was never connected.
@@ -257,14 +305,16 @@ export default class PaperSyncPlugin extends Plugin {
 
 	// Resumes this computer's connection, or opens Settings to make one.
 	private restoreConnection(): void {
+		let signedInBefore = false;
 		if (this.settings.backendType === 'drive') {
 			const token = readSecret(this.app, OAUTH_TOKEN_SECRET_ID);
+			signedInBefore = token !== null;
 			if (token) {
 				this.oauthManager?.restoreFromToken(token);
 			}
 		}
 		if (this.store.origin === 'vault') {
-			this.checkInheritedConnection();
+			this.checkInheritedConnection(signedInBefore);
 		}
 
 		if (!this.settings.setupComplete) {
@@ -291,12 +341,13 @@ export default class PaperSyncPlugin extends Plugin {
 	}
 
 	// data.json still holds a connection from 0.1.8 or older. It is this computer's when
-	// it works here, and then nothing is asked. A Drive sign-in that is not on this
-	// computer was made on another one. A folder that is not there may be on a drive
-	// that is unplugged, so it stays and is watched, but is not saved as ours yet.
-	private checkInheritedConnection(): void {
+	// it works here, and then nothing is asked. A Drive sign-in this computer never had
+	// was made on another one (a lost one leaves an empty entry behind). A folder that is
+	// not there may be on a drive that is unplugged, so it stays and is watched, but is
+	// not saved as ours yet.
+	private checkInheritedConnection(signedInBefore: boolean): void {
 		const { backendType, folderPath } = this.settings;
-		if (backendType === 'drive' && !this.oauthManager?.isAuthenticated) {
+		if (backendType === 'drive' && !signedInBefore) {
 			logger.info('The Google Drive connection in the vault was made on another computer');
 			this.store.dropConnection(this.settings);
 		} else if (backendType !== 'folder' || isExistingDirectory(folderPath)) {
@@ -335,7 +386,7 @@ export default class PaperSyncPlugin extends Plugin {
 		if (this.settings.saveTo) {return;}
 		// A guess must not replace a choice that another computer made and that only
 		// just arrived.
-		this.applyShared((await this.store.mergeFile(this.settings)).changed);
+		await this.onExternalSettingsChange();
 		if (this.settings.saveTo) {return;}
 
 		const dest = this.scanDestination();

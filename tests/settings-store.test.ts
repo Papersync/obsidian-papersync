@@ -1,7 +1,7 @@
 // One vault, two computers. data.json travels with the vault; each computer keeps its
 // own connection. Every test here uses the real store on both sides of one file.
 import { SettingsStore } from '@/settings-store';
-import type { DeviceSettings } from '@/settings-store';
+import type { DeviceSettings, FileResult } from '@/settings-store';
 import { DEFAULT_SETTINGS } from '@/settings';
 import type { PluginSettings } from '@/settings';
 
@@ -10,7 +10,8 @@ type Bag = Record<string, unknown>;
 class Vault {
 	file: unknown = null;
 	writes = 0;
-	full = false;
+	/** Obsidian swallows write errors: the write resolves and the file is as before. */
+	locked = false;
 	kept: unknown[] = [];
 	get data(): Bag { return this.file as Bag; }
 }
@@ -20,6 +21,11 @@ class Computer {
 	typing = false;
 	store: SettingsStore;
 	settings: PluginSettings = { ...DEFAULT_SETTINGS };
+	/** What imports use: finished edits. */
+	finished: PluginSettings = { ...DEFAULT_SETTINGS };
+	draft: unknown = null;
+	saved = true;
+	connected = false;
 
 	constructor(readonly vault: Vault) {
 		this.store = this.newStore();
@@ -30,13 +36,15 @@ class Computer {
 		return new SettingsStore({
 			readFile: () => Promise.resolve(vault.file === null ? null : structuredCloneJson(vault.file)),
 			writeFile: (data) => {
-				if (vault.full) { return Promise.reject(new Error('disk full')); }
+				if (vault.locked) { return Promise.resolve(); }
 				vault.file = structuredCloneJson(data); vault.writes++;
 				return Promise.resolve();
 			},
 			keepUnreadableFile: () => { vault.kept.push(vault.file); return Promise.resolve(); },
 			readDevice: () => structuredCloneJson(this.device),
 			writeDevice: (connection: DeviceSettings | null) => { this.device = connection; },
+			readDraft: () => this.draft,
+			writeDraft: (template) => { this.draft = template; },
 			dailyNotes: () => ({ enabled: false, folder: '', format: 'YYYY-MM-DD' }),
 			isEditingTemplate: () => this.typing,
 		});
@@ -45,17 +53,25 @@ class Computer {
 	async start(): Promise<this> {
 		this.store = this.newStore();
 		this.settings = await this.store.load();
+		this.finished = { ...this.settings, ...this.store.heldValues };
 		return this;
 	}
 
 	async edit(values: Partial<PluginSettings>): Promise<Bag> {
 		Object.assign(this.settings, values);
+		Object.assign(this.finished, this.settings, this.store.heldValues);
 		this.store.saveDevice(this.settings);
-		return await this.store.saveShared(this.settings) as Bag;
+		return this.took(await this.store.saveShared(this.settings, this.finished));
+	}
+
+	private took({ changed, saved, connected }: FileResult): Bag {
+		this.saved = saved;
+		this.connected = connected;
+		return changed;
 	}
 
 	async fileChanged(): Promise<Bag> {
-		return (await this.store.mergeFile(this.settings)).changed as Bag;
+		return this.took(await this.store.mergeFile(this.settings, this.finished));
 	}
 }
 
@@ -158,7 +174,7 @@ describe('two computers running at the same time', () => {
 		a.settings.lastSyncAt = 99;
 		a.settings.lastSyncTimestamp = '2026-12-24T10:00:00.000Z';
 		a.store.saveDevice(a.settings);
-		await a.store.saveShared(a.settings);
+		await a.store.saveShared(a.settings, a.finished);
 
 		expect(vault.writes).toBe(0);
 		expect(a.device).toMatchObject({ lastSyncAt: 99, lastSyncTimestamp: '2026-12-24T10:00:00.000Z' });
@@ -207,13 +223,50 @@ describe('two computers running at the same time', () => {
 		expect(vault.data).toMatchObject({ customFolder: 'Jo', customFileName: 'Inbox' });
 	});
 
-	it('a failed write does not block the next one', async () => {
+	it('an edit that never reached the disk is not taken back, and is saved later', async () => {
 		const { vault, a } = await pair();
-		vault.full = true;
-		await expect(a.edit({ customFolder: 'X' })).rejects.toThrow('disk full');
-		vault.full = false;
-		await a.edit({ customFileName: 'Y' });
-		expect(vault.data).toMatchObject({ customFolder: 'X', customFileName: 'Y' });
+		vault.locked = true;
+		await a.edit({ templateString: 'NEW EDIT' });
+		expect(a.saved).toBe(false);
+
+		// The next look at the file still finds the old text: ours, not another computer's.
+		expect(await a.fileChanged()).toEqual({});
+		expect(a.settings.templateString).toBe('NEW EDIT');
+		expect(a.store.templateConflict).toBe(false);
+
+		vault.locked = false;
+		await a.edit({ customFolder: 'Diary' });
+		expect(a.saved).toBe(true);
+		expect(vault.data).toMatchObject({ templateString: 'NEW EDIT', customFolder: 'Diary' });
+	});
+
+	it('half a file left by a failed write is written again, not kept as somebody\'s', async () => {
+		const { vault, a } = await pair();
+		vault.locked = true;
+		const edit = a.edit({ customFolder: 'Diary' });
+		vault.file = undefined; // the disk is full
+		await edit;
+		await a.edit({ customFileName: 'Inbox' });
+		vault.locked = false;
+		vault.kept = [];
+		await a.edit({});
+		expect(vault.kept).toEqual([]);
+		expect(vault.data).toMatchObject({ customFolder: 'Diary', customFileName: 'Inbox', templateString: FILE_018.templateString });
+	});
+
+	it('text that is still being typed is never written, and imports use the finished value from there', async () => {
+		const { vault, a, b } = await pair();
+		a.settings.customFolder = 'Jo'; // typed, the field not left yet
+		a.settings.templateString = '## {{ps_scan_ti';
+		await b.edit({ customFolder: 'From B', attachmentsFolder: 'Photos' });
+
+		expect(await a.fileChanged()).toEqual({ attachmentsFolder: 'Photos' });
+
+		expect(vault.data).toMatchObject({ customFolder: 'From B', templateString: FILE_018.templateString });
+		expect(a.finished).toMatchObject({ customFolder: 'From B', templateString: FILE_018.templateString });
+		expect(a.settings.customFolder).toBe('Jo');
+		await a.edit({ customFolder: 'Journal 2' });
+		expect(vault.data.customFolder).toBe('Journal 2');
 	});
 
 	describe('the template edited on both', () => {
@@ -263,6 +316,52 @@ describe('two computers running at the same time', () => {
 			expect(a.store.templateConflict).toBe(false);
 		});
 
+		it('is over when the same text is typed here', async () => {
+			const { a } = await conflict();
+			await a.edit({ templateString: 'EDITED ON B' });
+			expect(a.store.templateConflict).toBe(false);
+			expect(a.draft).toBeNull();
+		});
+
+		it('the question stays open after Settings was closed, whatever else arrives', async () => {
+			const { vault, a, b } = await conflict();
+			a.typing = false;
+			await b.edit({ templateString: 'EDITED ON B AGAIN' });
+			expect(await a.fileChanged()).toEqual({});
+			expect(a.store.templateConflict).toBe(true);
+			expect(a.settings.templateString).toBe('TYPED ON A');
+			expect(a.finished.templateString).toBe('EDITED ON B AGAIN');
+			a.store.resolveTemplate(a.settings, 'mine');
+			await a.edit({});
+			expect(vault.data.templateString).toBe('TYPED ON A');
+		});
+
+		it('the question and both texts survive a restart, also with more typed since', async () => {
+			const { vault, a } = await conflict();
+			await a.edit({ templateString: 'TYPED ON A, MORE' });
+			a.typing = false;
+			await a.start();
+			expect(a.store.templateConflict).toBe(true);
+			expect(a.settings.templateString).toBe('TYPED ON A, MORE');
+			expect(a.finished.templateString).toBe('EDITED ON B');
+			expect(vault.data.templateString).toBe('EDITED ON B');
+
+			a.store.resolveTemplate(a.settings, 'other');
+			await a.edit({});
+			await a.start();
+			expect(a.store.templateConflict).toBe(false);
+			expect(a.settings.templateString).toBe('EDITED ON B');
+			expect(a.draft).toBeNull();
+		});
+
+		it('is over after a restart when the file holds the same text by then', async () => {
+			const { vault, a } = await conflict();
+			vault.data.templateString = 'TYPED ON A';
+			await a.start();
+			expect(a.store.templateConflict).toBe(false);
+			expect(a.draft).toBeNull();
+		});
+
 		it('an unsaved keystroke is protected too', async () => {
 			const { a, b } = await pair();
 			a.typing = true;
@@ -275,7 +374,83 @@ describe('two computers running at the same time', () => {
 	});
 });
 
+describe('the connection 0.1.8 left in the file', () => {
+	const DRIVE = { backendType: 'drive', setupComplete: true, folderPath: '', folderType: '' } as const;
+
+	it('is taken out once this computer moved on, so it cannot come back', async () => {
+		const vault = new Vault();
+		vault.file = { ...FILE_018 };
+		const a = await new Computer(vault).start();
+		a.store.confirmConnection(a.settings);
+		await a.edit(DRIVE);
+
+		expect(vault.data).not.toHaveProperty('folderPath');
+		expect(vault.data).not.toHaveProperty('setupComplete');
+		expect(vault.data).toMatchObject({ templateString: FILE_018.templateString, saveTo: 'custom' });
+		// The vault under a new id, or on another Mac with the same path.
+		expect((await new Computer(vault).start()).settings.setupComplete).toBe(false);
+	});
+
+	it('also when it was Google Drive', async () => {
+		const vault = new Vault();
+		vault.file = { ...FILE_018, ...DRIVE, folderPath: undefined };
+		const a = await new Computer(vault).start();
+		a.store.confirmConnection(a.settings);
+		await a.edit(FOLDER_B);
+		expect(vault.data).not.toHaveProperty('backendType');
+	});
+
+	it('is tried again when that write did not reach the disk', async () => {
+		const vault = new Vault();
+		vault.file = { ...FILE_018 };
+		const a = await new Computer(vault).start();
+		a.store.confirmConnection(a.settings);
+		vault.locked = true;
+		await a.edit(DRIVE);
+		expect(a.saved).toBe(false);
+		vault.locked = false;
+		await a.edit({});
+		expect(vault.data).not.toHaveProperty('folderPath');
+	});
+
+	it('stays when it is another computer\'s, or when only the progress changed', async () => {
+		const vault = new Vault();
+		vault.file = { ...FILE_018 };
+		const a = await new Computer(vault).start();
+		a.store.confirmConnection(a.settings);
+		await a.edit({ lastSyncAt: 9 });
+		vault.data.folderPath = '/Users/other/Papersync';
+		await a.edit(DRIVE);
+		expect(vault.data.folderPath).toBe('/Users/other/Papersync');
+	});
+});
+
 describe('a file that syncs late', () => {
+	it.each([
+		['missing', null],
+		['damaged', undefined],
+	])('an edit made while it is %s does not keep the connection away', async (_name, file) => {
+		const vault = new Vault();
+		vault.file = { ...FILE_018 };
+		const a = await new Computer(vault).start();
+		a.store.confirmConnection(a.settings);
+		vault.file = file;
+		await a.start();
+
+		await a.edit({ customFolder: 'Diary' });
+		if (file === null) {
+			expect(a.connected).toBe(false);
+			expect(a.device).toMatchObject(FOLDER_A);
+			await a.fileChanged(); // our own write, reported back
+			expect(a.connected).toBe(false);
+			vault.file = { ...FILE_018 };
+			await a.fileChanged();
+		}
+		expect(a.connected).toBe(true);
+		// The vault's own file, once it is there, has the last word.
+		expect(a.settings).toMatchObject({ ...FOLDER_A, customFolder: file === null ? 'Journal' : 'Diary' });
+	});
+
 	it('a new computer connecting before the file arrives does not replace the template', async () => {
 		const vault = new Vault();
 		const b = await new Computer(vault).start();
@@ -364,15 +539,31 @@ describe('a fresh install', () => {
 		expect((await a.start()).settings).toEqual({ ...DEFAULT_SETTINGS, ...FOLDER_A, saveTo: 'daily' });
 	});
 
-	it('after an uninstall, the old connection does not come back by itself', async () => {
+	it('installed again, the old connection does not come back by itself', async () => {
 		const vault = new Vault();
-		const a = await new Computer(vault).start();
+		const a = new Computer(vault);
 		a.device = { ...FOLDER_A, lastSyncTimestamp: '', lastSyncAt: 0 };
-
+		await a.start();
+		a.store.startFresh(a.settings);
 		await a.edit({ customFolder: 'Diary' });
-
-		expect(a.device).toBeNull();
 		expect((await a.start()).settings.setupComplete).toBe(false);
+		expect(a.store.origin).toBe('device');
+	});
+
+	it('turning the plugin on with a settings file there changes nothing', async () => {
+		const vault = new Vault();
+		vault.file = { ...FILE_018 };
+		const a = await new Computer(vault).start();
+		a.store.startFresh(a.settings);
+		expect(a.device).toBeNull();
+		expect(a.store.origin).toBe('vault');
+	});
+
+	it('its own first settings did not "come with the vault"', async () => {
+		const a = await new Computer(new Vault()).start();
+		await a.edit({ customFolder: 'Diary' });
+		expect(a.store.origin).toBe('device');
+		expect((await a.start()).store.origin).toBe('device');
 	});
 
 	it.each([['nothing', null], ['a list', [1]], ['a record without a state', { folderPath: '/x' }]])(

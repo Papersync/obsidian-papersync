@@ -45,6 +45,7 @@ export const STRINGS = {
 	NOTICE_NOTE_GONE: (name: string) => `Papersync: the note "${name}" was moved or deleted`,
 	NOTICE_TEMPLATE_CONFLICT: 'Papersync: your note template was changed on another computer while you edited it here. Choose which one to keep in the Papersync settings.',
 	NOTICE_SETTINGS_UNREADABLE: "Papersync can't read its settings file. The vault may still be syncing. Nothing is imported until the file can be read or you connect your scans again.",
+	NOTICE_SETTINGS_UNSAVED: "Papersync couldn't save your settings: the file is locked or the disk is full. They are in use, and it keeps trying to save them.",
 	NOTICE_SETTINGS_KEPT: (path: string) => `Papersync's settings file could not be read, so it was replaced. The old one is kept as ${path}`,
 	NOTICE_NOTHING_NEW: 'Papersync: all synced, nothing new',
 	NOTICE_DAILY_TEMPLATE: (template: string) => `Papersync couldn't read your daily note template "${template}", so the new note starts without it. The scan is in the note.`,

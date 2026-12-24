@@ -40,9 +40,22 @@ export interface SettingsIO {
 	keepUnreadableFile(): Promise<void>;
 	readDevice(): unknown;
 	writeDevice(connection: DeviceSettings | null): void;
+	/** The template typed on this computer while the user has not chosen between two. */
+	readDraft(): unknown;
+	writeDraft(template: string | null): void;
 	dailyNotes(): DailyNotesConfig;
 	/** The user has typed in the template editor since Settings opened. */
 	isEditingTemplate(): boolean;
+}
+
+/** What a look at data.json did. */
+export interface FileResult {
+	/** Values another computer changed, already applied. */
+	changed: Partial<SharedSettings>;
+	/** This computer's connection had to wait for a readable file and is in the settings now. */
+	connected: boolean;
+	/** False: what was changed here did not reach the disk. It stays unsaved and is tried again. */
+	saved: boolean;
 }
 
 // Where the connection came from: this computer's own record, a data.json written by
@@ -66,9 +79,17 @@ export class SettingsStore {
 	// The shared values as last seen on disk. A value that differs from it was changed
 	// on this computer; only those are ever written.
 	private baseline: Bag = { ...pick(DEFAULT_SETTINGS, SHARED_KEYS) };
+	private lastWritten = '';
+	// What cannot be read may be our own half of a write: not worth keeping.
+	private writeFailed = false;
 	private savedDevice = JSON.stringify(pick(DEFAULT_SETTINGS, DEVICE_KEYS));
 	// The template on disk while it conflicts with the one being typed here.
 	private otherTemplate: string | null = null;
+	// The connection waits for a readable data.json: importing without it would use the
+	// default template.
+	private waitingForFile = true;
+	// The connection an older version left in data.json, once this computer gave it up.
+	private abandoned: Pick<PluginSettings, 'backendType' | 'folderPath'> | null = null;
 	// Reading, merging and writing back is one step; steps never overlap.
 	private queue: Promise<unknown> = Promise.resolve();
 
@@ -81,14 +102,24 @@ export class SettingsStore {
 			const settings = file ? sanitizeSettings(data) : { ...DEFAULT_SETTINGS };
 			this.baseline = { ...pick(settings, SHARED_KEYS) };
 			this.otherTemplate = null;
-			// Without a readable data.json nothing is known about what the user chose, so
-			// the connection waits too: importing now would use the default template.
-			if (file) {this.connect(settings, data);}
+			if (file) {
+				this.connect(settings, data);
+				this.reopenQuestion(settings);
+			}
 			if (file && changed) {
 				await this.io.writeFile({ ...data, ...this.baseline });
 			}
 			return settings;
 		});
+	}
+
+	// The user enabled the plugin and there is no data.json: a fresh install, on a
+	// computer that is not waiting for a vault. A connection left behind by an earlier
+	// install must not come back by itself.
+	startFresh(settings: PluginSettings): void {
+		if (this.file !== 'missing') {return;}
+		this.waitingForFile = false;
+		this.confirmConnection(settings);
 	}
 
 	// Writes this computer's connection when it changed. Synchronous, so it is never
@@ -97,14 +128,20 @@ export class SettingsStore {
 		const device = pick(settings, DEVICE_KEYS);
 		const json = JSON.stringify(device);
 		if (json === this.savedDevice) {return;}
-		this.io.writeDevice(device);
-		this.savedDevice = json;
-		this.origin = 'device';
+		const before = JSON.parse(this.savedDevice) as DeviceSettings;
+		if (this.origin === 'device' && before.setupComplete
+			&& (before.backendType !== device.backendType || before.folderPath !== device.folderPath)) {
+			this.abandoned = { backendType: before.backendType, folderPath: before.folderPath };
+		}
+		this.confirmConnection(settings);
+		this.waitingForFile = false;
 	}
 
 	// The connection found in data.json works on this computer: make it its own.
 	confirmConnection(settings: PluginSettings): void {
-		this.io.writeDevice(pick(settings, DEVICE_KEYS));
+		const device = pick(settings, DEVICE_KEYS);
+		this.io.writeDevice(device);
+		this.savedDevice = JSON.stringify(device);
 		this.origin = 'device';
 	}
 
@@ -115,44 +152,49 @@ export class SettingsStore {
 		this.origin = 'none';
 	}
 
+	// `settings` is what the fields in Settings show, half-typed text included.
+	// `finished` holds finished edits only: it is what imports use, and nothing else is
+	// ever written. Both are updated in place with what changed on disk meanwhile.
+	//
 	// Writes the shared values changed on this computer into data.json and leaves
 	// everything else in it as it is, including the connection an older version on
-	// another computer still reads from there. Returns what changed on disk meanwhile,
-	// already applied to `settings`: Obsidian only reports a change that is newer than
-	// our own last write, so this is the last chance to see it.
-	async saveShared(settings: PluginSettings): Promise<Partial<SharedSettings>> {
+	// another computer still reads from there. Obsidian only reports a change that is
+	// newer than our own last write, so this is the last chance to see one.
+	async saveShared(settings: PluginSettings, finished: PluginSettings): Promise<FileResult> {
 		return this.enqueue(async () => {
-			if (this.changedHere(settings).length === 0) {return {};}
-			const hadFile = this.hasSeenFile;
-			let data = await this.readFile();
-			if (data === null) {
-				if (this.file === 'unreadable') {
-					await this.io.keepUnreadableFile();
-				} else if (!hadFile && !settings.setupComplete) {
-					// No data.json at all: a fresh install. A connection left behind by an
-					// earlier one must not come back by itself.
-					this.io.writeDevice(null);
-				}
-				// A file deleted while Obsidian runs is written again in full.
-				data = hadFile ? { ...this.baseline } : { settingsVersion: DEFAULT_SETTINGS.settingsVersion };
+			this.keepDraft(settings);
+			if (this.changedHere(finished).length === 0 && this.abandoned === null) {
+				return { changed: {}, connected: false, saved: true };
 			}
-			return this.mergeAndWrite(settings, this.clean(data).data);
+			let data = await this.readFile();
+			let connected = false;
+			if (data === null) {
+				if (this.file === 'unreadable' && !this.writeFailed) {
+					await this.io.keepUnreadableFile();
+				} else if (this.file === 'missing' && !this.hasSeenFile && this.readDevice() === null) {
+					// The first settings of this vault are made here, so nothing "came with
+					// the vault" later on.
+					this.confirmConnection(settings);
+				}
+				// A file that broke or was deleted while Obsidian runs is written in full.
+				data = this.hasSeenFile ? { ...this.baseline } : { settingsVersion: DEFAULT_SETTINGS.settingsVersion };
+				if (this.file === 'unreadable') {connected = this.connectIfWaiting(settings, data);}
+			}
+			return { ...await this.mergeAndWrite(settings, finished, this.clean(data).data), connected };
 		});
 	}
 
-	// Picks up what another computer (or a sync service) changed in data.json. `late`:
-	// this is the first time there is a readable file at all, so the vault was still
-	// syncing at startup, and the connection that waited for it is in `settings` now.
-	// Whatever the user typed meanwhile is kept, like any other edit.
-	async mergeFile(settings: PluginSettings): Promise<{ changed: Partial<SharedSettings>; late: boolean }> {
+	// Picks up what another computer (or a sync service) changed in data.json.
+	async mergeFile(settings: PluginSettings, finished: PluginSettings): Promise<FileResult> {
 		return this.enqueue(async () => {
-			const late = !this.hasSeenFile;
 			const file = await this.readFile();
 			// Half-written or gone: keep what we have, another change will follow.
-			if (file === null) {return { changed: {}, late: false };}
+			if (file === null) {return { changed: {}, connected: false, saved: true };}
 			const { data } = this.clean(file);
-			if (late && !settings.setupComplete) {this.connect(settings, data);}
-			return { changed: await this.mergeAndWrite(settings, data), late };
+			// Obsidian can report our own first write as a change; that is not the file the
+			// connection waits for.
+			const connected = JSON.stringify(file) !== this.lastWritten && this.connectIfWaiting(settings, data);
+			return { ...await this.mergeAndWrite(settings, finished, data), connected };
 		});
 	}
 
@@ -166,10 +208,45 @@ export class SettingsStore {
 	}
 
 	resolveTemplate(settings: PluginSettings, keep: 'mine' | 'other'): void {
-		if (keep === 'other' && this.otherTemplate !== null) {
+		if (this.otherTemplate === null) {return;}
+		if (keep === 'other') {
 			settings.templateString = this.otherTemplate;
 		}
+		this.closeQuestion();
+	}
+
+	// Two templates and no choice yet: both are kept, one on disk and one on this
+	// computer, whether Settings is open or not and across restarts.
+	private openQuestion(settings: PluginSettings, other: string): void {
+		this.otherTemplate = other;
+		this.io.writeDraft(settings.templateString);
+	}
+
+	// The text typed here goes on changing while the question is open. Once both are the
+	// same there is nothing left to choose.
+	private keepDraft(settings: PluginSettings): void {
+		if (this.otherTemplate === null) {return;}
+		if (this.baseline.templateString === settings.templateString) {
+			this.closeQuestion();
+		} else {
+			this.io.writeDraft(settings.templateString);
+		}
+	}
+
+	private closeQuestion(): void {
 		this.otherTemplate = null;
+		this.io.writeDraft(null);
+	}
+
+	private reopenQuestion(settings: PluginSettings): void {
+		const draft = this.io.readDraft();
+		if (typeof draft !== 'string') {return;}
+		if (draft === settings.templateString) {
+			this.closeQuestion();
+			return;
+		}
+		this.otherTemplate = settings.templateString;
+		settings.templateString = draft;
 	}
 
 	private enqueue<T>(step: () => Promise<T>): Promise<T> {
@@ -185,8 +262,15 @@ export class SettingsStore {
 		return isBag(data) ? data : null;
 	}
 
+	private connectIfWaiting(settings: PluginSettings, data: Bag): boolean {
+		if (!this.waitingForFile || settings.setupComplete) {return false;}
+		this.connect(settings, data);
+		return settings.setupComplete;
+	}
+
 	// This computer's own connection, else the one an older version left in data.json.
 	private connect(settings: PluginSettings, data: Bag): void {
+		this.waitingForFile = false;
 		const own = this.readDevice();
 		Object.assign(settings, own ?? pick(sanitizeSettings(data), DEVICE_KEYS));
 		this.origin = own ? 'device' : settings.setupComplete ? 'vault' : 'none';
@@ -213,52 +297,72 @@ export class SettingsStore {
 		return { data, changed: hadToken || versionBefore !== data.settingsVersion };
 	}
 
-	private changedHere(settings: PluginSettings): Array<keyof SharedSettings> {
-		return SHARED_KEYS.filter((key) =>
-			settings[key] !== this.baseline[key] && !(key === 'templateString' && this.templateConflict));
+	private changedHere(finished: PluginSettings): Array<keyof SharedSettings> {
+		return SHARED_KEYS.filter((key) => finished[key] !== this.baseline[key]);
 	}
 
-	private async mergeAndWrite(settings: PluginSettings, data: Bag): Promise<Partial<SharedSettings>> {
-		const picked = this.pickUp(settings, data);
-		const changed = this.changedHere(settings);
-		if (changed.length > 0) {
-			const mine = pick(settings, changed);
-			await this.io.writeFile({ ...data, ...mine });
-			this.file = 'ok';
-			this.hasSeenFile = true;
-			Object.assign(this.baseline, mine);
+	private async mergeAndWrite(settings: PluginSettings, finished: PluginSettings, data: Bag): Promise<Pick<FileResult, 'changed' | 'saved'>> {
+		const changed = this.pickUp(settings, finished, data);
+		const mine = pick(finished, this.changedHere(finished));
+		const next: Bag = { ...data, ...mine };
+		const { abandoned } = this;
+		// This computer moved on from the connection the file still lists. Left there, it
+		// would come back by itself wherever this computer's own record is missing.
+		if (abandoned && next.backendType === abandoned.backendType && (next.folderPath ?? '') === abandoned.folderPath) {
+			for (const key of DEVICE_KEYS) {delete next[key];}
 		}
-		return picked;
+		if (JSON.stringify(next) === JSON.stringify(data)) {
+			this.abandoned = null;
+			return { changed, saved: true };
+		}
+		await this.io.writeFile(next);
+		// Obsidian does not say when a write failed (a locked file, a full disk). Only
+		// what is read back counts as saved.
+		const written = await this.readFile();
+		const saved = JSON.stringify(written) === JSON.stringify(next);
+		this.writeFailed = !saved;
+		if (saved) {
+			Object.assign(this.baseline, mine);
+			this.lastWritten = JSON.stringify(written);
+			this.abandoned = null;
+		}
+		return { changed, saved };
 	}
 
-	private pickUp(settings: PluginSettings, data: Bag): Partial<SharedSettings> {
+	private pickUp(settings: PluginSettings, finished: PluginSettings, data: Bag): Partial<SharedSettings> {
 		const onDisk = sanitizeSettings(data);
-		const mine = new Set(this.changedHere(settings));
-		const picked: Bag = {};
+		const changed: Bag = {};
+		const set = (target: PluginSettings, key: keyof SharedSettings, value: unknown): void => {
+			(target as unknown as Bag)[key] = value;
+		};
 		for (const key of SHARED_KEYS) {
 			const value = onDisk[key];
+			const before = this.baseline[key];
 			if (data[key] !== value) {
 				// Not in the file, or not usable (a computer that never changed it, a bad
 				// merge): ours stays, and is written back if it is more than the default.
 				this.baseline[key] = DEFAULT_SETTINGS[key];
 				continue;
 			}
-			if (value === this.baseline[key]) {continue;}
+			if (value === before) {continue;}
 			this.baseline[key] = value;
-			if (key === 'templateString' && value !== settings[key] && this.io.isEditingTemplate()) {
+			const editedHere = settings[key] !== before;
+			if (key === 'templateString' && value !== settings[key]
+				&& (this.otherTemplate !== null || editedHere || this.io.isEditingTemplate())) {
 				// Both computers edited it. Neither is thrown away: the user picks one.
-				this.otherTemplate = onDisk.templateString;
+				this.openQuestion(settings, onDisk.templateString);
+				set(finished, key, value);
 				logger.info('The template changed on disk while it was edited here');
 				continue;
 			}
-			// Changed here and there: the edit made on this computer is saved.
-			if (mine.has(key) || value === settings[key]) {continue;}
-			(settings as unknown as Bag)[key] = value;
-			picked[key] = value;
+			// Changed here and there: the edit made on this computer wins, and is saved
+			// once it is finished. Until then imports use the finished one from there.
+			if (finished[key] === before) {set(finished, key, value);}
+			if (editedHere || value === settings[key]) {continue;}
+			set(settings, key, value);
+			changed[key] = value;
 		}
-		if (this.baseline.templateString === settings.templateString) {
-			this.otherTemplate = null;
-		}
-		return picked;
+		this.keepDraft(settings);
+		return changed;
 	}
 }

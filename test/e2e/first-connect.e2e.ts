@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { browseToFolder, closeSettings, focusSettingsUI, openPluginSettings, vaultBasePath, visibleSettingNames, waitForPlugin, writeScan } from './helpers';
+import { browseToFolder, closeSettings, focusSettingsUI, openPluginSettings, typeInto, vaultBasePath, visibleSettingNames, waitForPlugin, writeScan } from './helpers';
 import { fileExists, filesContaining, getDestination, setDailyNotes, today, waitForDestinationUI } from './destination-helpers';
 
 // Connecting storage imports every waiting scan at once, so where they go is on
@@ -16,16 +16,6 @@ function waitingScan(dir: string, id: string, marker: string): void {
 		model: 'claude-sonnet-4',
 		imageFileName: `${id}.jpg`,
 	});
-}
-
-// Right after the settings window opened, Electron 28 can drop the first keys the
-// driver sends: no input event reaches the page. Type until the field holds the text.
-async function typeInto(selector: string, value: string): Promise<void> {
-	await browser.waitUntil(async () => {
-		const input = await browser.$(selector);
-		await input.setValue(value);
-		return (await input.getValue()) === value;
-	}, { timeout: 5000, interval: 200, timeoutMsg: `"${value}" never arrived in ${selector}` });
 }
 
 describe('First connection', function () {

@@ -1,14 +1,15 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import {
-	browseToFolder, clickButtonWhenPresent, closeSettings, configureFolderBackend, focusSettingsUI, forgetConnection, openPluginSettings,
-	switchToMainWindow, syncNow, triggerSyncNow, vaultBasePath, visibleSettingNames, waitForPlugin, waitForSyncIdle, writeScan,
+	browseToFolder, closeSettings, configureFolderBackend, focusSettingsUI, forgetConnection, leaveField, openPluginSettings,
+	switchToMainWindow, syncNow, triggerSyncNow, typeInto, vaultBasePath, visibleSettingNames, waitForPlugin, waitForSyncIdle, writeScan,
 } from './helpers';
-import { filesContaining, readFile } from './destination-helpers';
+import { filesContaining, readFile, reloadPapersync } from './destination-helpers';
 
 // One vault on two computers. data.json is changed from outside Obsidian with plain
 // file writes, exactly as a sync service does it; Obsidian itself reports the change.
 
+const EDITOR = '.papersync-template-editor';
 const DATA = '.obsidian/plugins/papersync/data.json';
 
 describe('One vault on two computers', function () {
@@ -52,6 +53,24 @@ describe('One vault on two computers', function () {
 		await waitForPlugin();
 	}
 
+	const saved = (template: string): Promise<true | void> => browser.waitUntil(() => readData().templateString === template, {
+		timeout: 5000, interval: 100, timeoutMsg: `"${template}" was never saved`,
+	});
+
+	async function editorShows(template: string): Promise<void> {
+		await focusSettingsUI();
+		await browser.waitUntil(async () => (await (await browser.$(EDITOR)).getValue()) === template, {
+			timeout: 10_000, interval: 200, timeoutMsg: `the editor never showed ${template}`,
+		});
+	}
+
+	async function choiceIsShown(): Promise<void> {
+		await focusSettingsUI();
+		await browser.waitUntil(async () => (await browser.$('.papersync-template-conflict')).isDisplayed(), {
+			timeout: 10_000, interval: 200, timeoutMsg: 'the choice never appeared',
+		});
+	}
+
 	before(async function () {
 		vault = await vaultBasePath();
 		dataFile = path.join(vault, DATA);
@@ -85,42 +104,71 @@ describe('One vault on two computers', function () {
 
 		// Changing something else here keeps it.
 		await openPluginSettings();
-		await (await browser.$('.papersync-custom-folder input')).setValue('TwoB');
+		await typeInto('.papersync-custom-folder input', 'TwoB');
+		await leaveField('.papersync-custom-folder');
 		await browser.waitUntil(() => readData().customFolder === 'TwoB', { timeout: 5000, interval: 100, timeoutMsg: 'the folder was never saved' });
 		expect(String(readData().templateString)).toContain('EDITED ELSEWHERE');
 	});
 
-	it('shows an edit from the other computer in the open settings', async function () {
+	it('what is typed reaches the vault when the field is left or Settings close, never before', async function () {
 		await openPluginSettings();
-		otherComputerSaves({ templateString: 'SEEN LIVE\n\n{{ps_markdown}}\n' });
+		const before = fs.readFileSync(dataFile, 'utf-8');
+		await typeInto(EDITOR, 'HALF {{ps_mark');
+		await browser.pause(1500);
+		expect(fs.readFileSync(dataFile, 'utf-8')).toBe(before);
+		await switchToMainWindow();
+		expect((await pluginState()).template).toBe(JSON.parse(before).templateString);
+
 		await focusSettingsUI();
-		await browser.waitUntil(async () => (await (await browser.$('.papersync-template-editor')).getValue()).startsWith('SEEN LIVE'), {
-			timeout: 10_000, interval: 200, timeoutMsg: 'the open editor never showed the new template',
-		});
+		await typeInto(EDITOR, 'WHOLE {{ps_markdown}}');
+		await leaveField('.papersync-custom-folder');
+		await saved('WHOLE {{ps_markdown}}');
+
+		await typeInto(EDITOR, 'WHEN CLOSED {{ps_markdown}}');
+		await closeSettings();
+		await saved('WHEN CLOSED {{ps_markdown}}');
+	});
+
+	it('shows an edit from the other computer in the open settings, also in the field that has the cursor', async function () {
+		await openPluginSettings();
+		await (await browser.$(EDITOR)).click();
+		otherComputerSaves({ templateString: 'SEEN LIVE\n\n{{ps_markdown}}\n' });
+		await editorShows('SEEN LIVE\n\n{{ps_markdown}}\n');
+		// Typing goes on in the new text, and does not bring the old one back.
+		expect(await browser.execute((e) => document.activeElement?.matches(e), EDITOR)).toBe(true);
+		await leaveField('.papersync-custom-folder');
+		await browser.pause(500);
+		expect(readData().templateString).toBe('SEEN LIVE\n\n{{ps_markdown}}\n');
 	});
 
 	for (const keep of ['Use the other one', 'Keep this one']) {
 		it(`asks when the template was edited on both, and "${keep}" does that`, async function () {
+			otherComputerSaves({ templateString: 'BEFORE {{ps_markdown}}' });
+			await browser.waitUntil(async () => (await pluginState()).template.startsWith('BEFORE'), { timeout: 10_000, interval: 200, timeoutMsg: 'the start never arrived' });
 			await openPluginSettings();
-			const editor = await browser.$('.papersync-template-editor');
-			await editor.setValue('TYPED HERE {{ps_markdown}}');
-			await browser.waitUntil(() => readData().templateString === 'TYPED HERE {{ps_markdown}}', { timeout: 5000, interval: 100, timeoutMsg: 'typing was never saved' });
+			await typeInto(EDITOR, 'TYPED HERE {{ps_markdown}}');
 
 			otherComputerSaves({ templateString: 'OTHER {{ps_markdown}}' });
-			await browser.waitUntil(async () => (await browser.$('.papersync-template-conflict')).isDisplayed(), {
-				timeout: 10_000, interval: 200, timeoutMsg: 'the choice never appeared',
-			});
+			await choiceIsShown();
 			// Neither text was replaced.
-			expect(await (await browser.$('.papersync-template-editor')).getValue()).toBe('TYPED HERE {{ps_markdown}}');
+			await editorShows('TYPED HERE {{ps_markdown}}');
 			expect(readData().templateString).toBe('OTHER {{ps_markdown}}');
 
-			await clickButtonWhenPresent(keep);
-			const expected = keep === 'Keep this one' ? 'TYPED HERE {{ps_markdown}}' : 'OTHER {{ps_markdown}}';
-			await browser.waitUntil(async () => (await (await browser.$('.papersync-template-editor')).getValue()) === expected, {
-				timeout: 5000, interval: 100, timeoutMsg: `the editor never showed ${expected}`,
-			});
-			expect(await (await browser.$('.papersync-template-conflict')).isDisplayed()).toBe(false);
-			await browser.waitUntil(() => readData().templateString === expected, { timeout: 5000, interval: 100, timeoutMsg: `${expected} was never saved` });
+			// Still asked after closing Settings, and after Papersync was off for a while.
+			await closeSettings();
+			await reloadPapersync();
+			await openPluginSettings();
+			await choiceIsShown();
+			await editorShows('TYPED HERE {{ps_markdown}}');
+			expect(readData().templateString).toBe('OTHER {{ps_markdown}}');
+
+			// A real press, with the cursor still in the editor.
+			await typeInto(EDITOR, 'TYPED ON {{ps_markdown}}');
+			await (await browser.$(`button=${keep}`)).click();
+			const expected = keep === 'Keep this one' ? 'TYPED ON {{ps_markdown}}' : 'OTHER {{ps_markdown}}';
+			await editorShows(expected);
+			await browser.waitUntil(async () => !await (await browser.$('.papersync-template-conflict')).isDisplayed(), { timeout: 5000, interval: 100, timeoutMsg: 'the choice stayed' });
+			await saved(expected);
 			await closeSettings();
 			expect((await pluginState()).template).toBe(expected);
 		});
