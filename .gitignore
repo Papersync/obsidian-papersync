@@ -24,5 +24,8 @@ data.json
 # WDIO Obsidian E2E cache
 .obsidian-cache
 
+# Logs and pictures of the E2E suite in Docker
+e2e-results
+
 # Jest coverage report
 coverage

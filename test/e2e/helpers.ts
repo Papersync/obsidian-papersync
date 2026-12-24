@@ -70,6 +70,10 @@ export async function openPluginSettings(): Promise<void> {
 		interval: 200,
 		timeoutMsg: 'settings UI never appeared',
 	});
+	// Another app that comes to the front takes the focus from the window: that counts as
+	// leaving the field, and a field left later says nothing. Here the page keeps the focus,
+	// whatever else happens on this computer.
+	await browser.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
 	// Let the plugin tab finish painting: the template row is always rendered, and
 	// its preview is filled asynchronously, last.
 	try {
@@ -92,6 +96,35 @@ export async function openPluginSettings(): Promise<void> {
 		})).catch((e: unknown) => ({ unreadable: String(e) }));
 		throw new Error(`${(err as Error).message}; on screen: ${JSON.stringify(seen)}`);
 	}
+}
+
+// Right after the settings window opened, Electron 28 can drop the first keys the
+// driver sends: no input event reaches the page. Type until the field holds the text.
+export async function typeInto(selector: string, value: string): Promise<void> {
+	await browser.waitUntil(async () => {
+		// Selected and typed over, as a user does it. WebDriver's own "clear" would leave
+		// the field in between, which counts as a finished edit.
+		await browser.execute((s: string) => {
+			const field = document.querySelector<HTMLInputElement>(s);
+			field?.focus();
+			field?.select();
+		}, selector);
+		const input = await browser.$(selector);
+		await input.addValue(value);
+		return (await input.getValue()) === value;
+	}, { timeout: 5000, interval: 200, timeoutMsg: `"${value}" never arrived in ${selector}` });
+}
+
+// Leave a settings field the way a user does, by clicking elsewhere (its row's
+// label). A WebDriver Tab key does not move focus on the Electron 28 row, so it
+// cannot stand in for leaving the field.
+// `name` is a setting's visible name, or a CSS selector for its row (starting with '.').
+export async function leaveField(name: string): Promise<void> {
+	const row = name.startsWith('.') ? browser.$(name) : browser.$(`.setting-item*=${name}`);
+	await (await row.$('.setting-item-name')).click();
+	await browser.waitUntil(async () => browser.execute(() => document.activeElement?.matches('input, textarea') !== true), {
+		timeout: 3000, interval: 100, timeoutMsg: `focus never left the ${name} field`,
+	});
 }
 
 // Close Settings if a failed test left them open, so one red stays one red

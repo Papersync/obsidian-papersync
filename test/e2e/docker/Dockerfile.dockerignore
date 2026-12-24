@@ -1,0 +1,7 @@
+.git
+.obsidian-cache
+coverage
+data.json
+e2e-results
+main.js
+node_modules

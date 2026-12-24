@@ -38,5 +38,6 @@ Full process and recovery: [RELEASING.md](RELEASING.md).
 - **SyncBackend interface:** Both `DriveBackend` and `FolderBackend` implement `discoverUnsynced`, `fetchScan`, `fetchImage`, `markSynced`, `start`, `stop`
 - **Desktop only:** `isDesktopOnly: true` — no mobile support
 - **No local DB:** Sync state lives in cloud (ScanFile `synced` field) and vault (note presence)
+- **E2E in Docker:** run `npm run test:e2e:docker` (`-- --spec <file>` for one, `--obsidian earliest|latest`), never `test:e2e` on a computer someone works on: it opens windows and takes the focus. Every spec runs there. `npm run test:e2e:mac` runs the few that show something only on a Mac (list and reasons in `scripts/e2e-mac.mjs`)
 - **Sync location detection:** `detectSyncLocations()` in `utils/platform.ts` — probes iCloud, Dropbox, OneDrive, Syncthing (Obsidian Sync is deliberately excluded: the mobile app cannot deliver scans into it)
 - **Equal-weight UX invariant:** Settings tab shows all detected sync locations at equal visual weight — no pre-selection, no "recommended" badge
