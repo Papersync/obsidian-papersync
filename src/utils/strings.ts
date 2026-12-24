@@ -21,7 +21,11 @@ export const STRINGS = {
 	// Notices carry the plugin name: an Obsidian notice shows no source, so a bare
 	// "Syncing..." leaves the user guessing which plugin is working.
 	NOTICE_SYNCING: (count: number) => `Papersync: syncing ${count} ${count === 1 ? 'scan' : 'scans'}…`,
-	NOTICE_SYNC_COMPLETE: (count: number) => `Papersync: synced ${count} new ${count === 1 ? 'note' : 'notes'}`,
+	// Followed by a link: the note's name, or "Open the last one".
+	NOTICE_ADDED_TO_NOTE: (scans: number) => `Papersync: added ${scans} ${scans === 1 ? 'scan' : 'scans'} to `,
+	NOTICE_ADDED_TO_NOTES: (scans: number, notes: number) => `Papersync: added ${scans} scans to ${notes} notes. `,
+	NOTICE_OPEN_LAST_NOTE: 'Open the last one',
+	NOTICE_NOTE_GONE: (name: string) => `Papersync: the note "${name}" was moved or deleted`,
 	NOTICE_NOTHING_NEW: 'Papersync: all synced, nothing new',
 	NOTICE_SOURCE_EMPTY: (empty: EmptySource) => `Papersync: ${SOURCE_EMPTY[empty]}`,
 	NOTICE_NOTHING_NEW_SKIPPED: (count: number) => `Papersync: nothing new. ${count} scan ${count === 1 ? "file can't" : "files can't"} be imported`,

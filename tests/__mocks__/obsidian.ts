@@ -48,6 +48,8 @@ export class SecretStorage {
 	}
 }
 
+export const Keymap = { isModEvent: (event?: MouseEvent) => event?.metaKey === true };
+
 export class Plugin {}
 export class PluginSettingTab {}
 

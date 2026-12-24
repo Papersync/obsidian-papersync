@@ -10,9 +10,10 @@ describe('STRINGS template functions', () => {
 		expect(STRINGS.NOTICE_SYNCING(1)).toBe('Papersync: syncing 1 scan\u2026');
 	});
 
-	it('NOTICE_SYNC_COMPLETE names the plugin and pluralises the synced count', () => {
-		expect(STRINGS.NOTICE_SYNC_COMPLETE(12)).toBe('Papersync: synced 12 new notes');
-		expect(STRINGS.NOTICE_SYNC_COMPLETE(1)).toBe('Papersync: synced 1 new note');
+	it('counts the scans added, not the notes', () => {
+		expect(STRINGS.NOTICE_ADDED_TO_NOTE(1)).toBe('Papersync: added 1 scan to ');
+		expect(STRINGS.NOTICE_ADDED_TO_NOTE(3)).toBe('Papersync: added 3 scans to ');
+		expect(STRINGS.NOTICE_ADDED_TO_NOTES(3, 2)).toBe('Papersync: added 3 scans to 2 notes. ');
 	});
 
 	it('NOTICE_NOTHING_NEW names the plugin', () => {

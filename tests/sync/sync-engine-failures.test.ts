@@ -86,8 +86,8 @@ describe('SyncEngine failure handling across syncs', () => {
 	beforeEach(() => {
 		jest.useFakeTimers();
 		notices = [];
-		jest.spyOn(obsidian, 'Notice').mockImplementation(function (msg: string) {
-			notices.push(msg);
+		jest.spyOn(obsidian, 'Notice').mockImplementation(function (msg: string | DocumentFragment) {
+			notices.push(typeof msg === 'string' ? msg : (msg.textContent ?? ''));
 		} as never);
 		Object.defineProperty(window.navigator, 'onLine', { value: true, configurable: true });
 	});
@@ -193,7 +193,7 @@ describe('SyncEngine failure handling across syncs', () => {
 			backend.failures.set('locked', createSyncError('folder_access', 'Cannot access locked.json (EACCES)', false));
 			const { engine, state } = engineFor(backend);
 			await sync(engine);
-			expect(notices.some((n) => n.startsWith('Papersync: waiting'))).toBe(false);
+			expect(notices.some((n) => n.includes('waiting for download'))).toBe(false);
 			expect(state.pendingCount).toBe(0);
 			engine.stop();
 		});
@@ -211,7 +211,7 @@ describe('SyncEngine failure handling across syncs', () => {
 			notices = [];
 			backend.refs = [ref('other')];
 			await sync(engine);
-			expect(notices.some((n) => n.startsWith('Papersync: waiting'))).toBe(false);
+			expect(notices.some((n) => n.includes('waiting for download'))).toBe(false);
 			expect(state.pendingCount).toBe(0);
 			engine.stop();
 		});
@@ -228,7 +228,7 @@ describe('SyncEngine failure handling across syncs', () => {
 			backend.synced.add('cloud');
 			notices = [];
 			await sync(engine);
-			expect(notices.some((n) => n.startsWith('Papersync: waiting'))).toBe(false);
+			expect(notices.some((n) => n.includes('waiting for download'))).toBe(false);
 			expect(state.pendingCount).toBe(0);
 			engine.stop();
 		});

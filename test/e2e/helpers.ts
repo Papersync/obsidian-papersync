@@ -151,6 +151,14 @@ export async function closeSettings(): Promise<void> {
 	await switchToMainWindow();
 }
 
+// A clean vault opens Settings on its own half a second after load. A notice shows
+// in the window that is active, so a spec that reads notices waits for that window
+// and closes it first; closing too early leaves it to open mid-test.
+export async function closeFirstRunSettings(): Promise<void> {
+	await browser.waitUntil(() => focusSettingsUI(), { timeout: 10_000, interval: 100, timeoutMsg: 'the first-run Settings never opened' });
+	await closeSettings();
+}
+
 // Find a button by exact label in the CURRENT window and click it, waiting for
 // it to exist first: on 1.13+ a freshly opened settings window paints its tab
 // content asynchronously, so a one-shot querySelector right after open races

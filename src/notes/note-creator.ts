@@ -73,6 +73,12 @@ export interface NoteCreatorConfig {
 	downloadImages: boolean;
 }
 
+export interface ImportedNote {
+	path: string;
+	// False when the note already held this scan, so nothing was written.
+	added: boolean;
+}
+
 export class NoteCreator {
 	private app: App;
 	private vault: Vault;
@@ -88,7 +94,7 @@ export class NoteCreator {
 		scanFile: ScanFile,
 		imageData: ArrayBuffer | null,
 		scanId: string
-	): Promise<string> {
+	): Promise<ImportedNote> {
 		// One set of values for the whole scan, even if Settings commits an edit
 		// while this note is being written.
 		const config = { ...this.config };
@@ -180,7 +186,7 @@ export class NoteCreator {
 			const listed: unknown = this.app.metadataCache.getFileCache(existingFile)?.frontmatter?.[SCANS_PROPERTY];
 			if (listedIds(listed).includes(scanId)) {
 				logger.info(`Scan ${scanId} is already listed in ${notePath}, not appending it again`);
-				return notePath;
+				return { path: notePath, added: false };
 			}
 			// vault.process is an atomic read-modify-write that goes through Obsidian's
 			// cache and fires modify events, unlike adapter.read/write which bypasses both.
@@ -199,7 +205,7 @@ export class NoteCreator {
 			});
 			if (alreadyImported) {
 				logger.info(`Scan ${scanId} is already in ${notePath}, not appending it again`);
-				return notePath;
+				return { path: notePath, added: false };
 			}
 			logger.info(`Appended scan ${scanId} to ${notePath}`);
 		} else {
@@ -209,7 +215,7 @@ export class NoteCreator {
 
 		await this.listScan(target, scanId);
 
-		return notePath;
+		return { path: notePath, added: true };
 	}
 
 	// Adds the id to the note's papersync-scans list: every other property is kept,
