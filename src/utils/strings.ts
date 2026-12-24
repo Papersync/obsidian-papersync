@@ -15,6 +15,7 @@ const STUCK_REASONS: Record<StuckReason, string> = {
 	vault_write_failed: "the note couldn't be written",
 	drive_error: 'Google Drive returned an error',
 	permission_denied: 'Google Drive refused access to the file',
+	removed_from_note: 'it was taken out of its note twice, so it is not added again by itself',
 	note_busy: 'waiting until Templater has finished the note, it is tried again by itself',
 };
 // Enough to act on; a folder full of broken files must not fill the settings.
@@ -45,6 +46,7 @@ export const STRINGS = {
 	NOTICE_PHOTO_NOT_PLACED: (imageName: string) => `Papersync: the photo of a scan arrived late, and it isn't clear where in the note it belongs. The note was left as it is. The photo is saved as ${imageName}, so you can add it yourself. Open `,
 	NOTICE_OPEN_LAST_NOTE: 'Open the last one',
 	NOTICE_PHOTO_NOT_EXPECTED: (path: string) => `Papersync added a scan to "${path}" before its photo had arrived. The photo can't be added later, because the properties of that note can't be read.`,
+	NOTICE_REMOVED_FROM_NOTE: 'Papersync: a scan was taken out of its note twice, so it is not added again. You can retry it in the Papersync settings.',
 	NOTICE_NOTE_BUSY: 'Papersync: a scan waits until Templater has finished its note. It is added by itself then.',
 	NOTICE_NOTE_GONE: (name: string) => `Papersync: the note "${name}" was moved or deleted`,
 	NOTICE_TEMPLATE_CONFLICT: 'Papersync: your note template was changed on another computer while you edited it here. Choose which one to keep in the Papersync settings.',

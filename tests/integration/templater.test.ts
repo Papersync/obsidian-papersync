@@ -44,21 +44,25 @@ function scans(...ids: string[]): void {
 	}
 }
 
-// Order and timing as in Templater's own source.
-function templater({ onNewNotes = true, question = false } = {}): Set<string> {
+// Order as in Templater's own source: 300 ms after a note was made it reads it, only then
+// says that it is working on it, runs the commands and writes the whole note back.
+function templater({ onNewNotes = true, question = false, saysSoAfter = 0, takes = 0 } = {}): Set<string> {
 	const pending = new Set<string>();
 	vault.community['templater-obsidian'] = { templater: { files_with_pending_templates: pending } };
 	const answered = question ? new Promise<void>((resolve) => { answer = resolve; }) : Promise.resolve();
+	const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 	vault.onCreate = (file) => {
 		if (!onNewNotes) {return;}
-		setTimeout(() => {
-			pending.add(file.path);
+		void (async () => {
+			await pause(300);
 			const read = vault.text.get(file.path)!;
-			void answered.then(() => {
-				vault.text.set(file.path, read.replace(/<%\*.*?-%>\n/g, '').replace(/<%.*?%>/g, 'fine'));
-				pending.delete(file.path);
-			});
-		}, 300);
+			void pause(saysSoAfter).then(() => pending.add(file.path));
+			await pause(takes);
+			await answered;
+			vault.text.set(file.path, read.replace(/<%\*.*?-%>\n/g, '').replace(/<%.*?%>/g, 'fine'));
+			await pause(0);
+			pending.delete(file.path);
+		})();
 	};
 	return pending;
 }
@@ -127,6 +131,7 @@ it('a script above the properties, and properties that only the commands make re
 
 it.each([
 	['Templater is off', () => undefined],
+	['Templater is on and did not start', () => { vault.community['templater-obsidian'] = null; }],
 	['Templater does not run on new notes', () => { templater({ onNewNotes: false }); }],
 ])('a user whose commands are never run gets the scans all the same: %s', async (_name, setUp) => {
 	setUp();
@@ -158,29 +163,74 @@ it('a note Templater was asked to fill in later is left alone meanwhile, by a la
 	expect(textOf('b')).toBe(1);
 });
 
-it('a Templater that does not say what it is doing: until the commands are gone, ten minutes at most', async () => {
-	templater({ onNewNotes: false });
-	vault.community['templater-obsidian'] = {};
+it('a Templater that starts late because Obsidian stalled is still waited for', async () => {
+	templater({ question: true, saysSoAfter: 800 });
+	scans('a');
+	start('<%* const w = 1 -%>\n---\nmood: <% await tp.system.prompt("Mood") %>\n---\n');
+	await run();
+	expect(textOf('a')).toBe(0);
+	answer();
+	await wait(60_000);
+	expect(vault.frontmatter(NOTE)).toEqual({ mood: 'fine', 'papersync-scans': ['a'] });
+});
+
+it('a note whose time is a millisecond ahead of the clock is new all the same', async () => {
+	templater({ question: true });
+	const { onCreate } = vault;
+	vault.onCreate = (file) => { file.stat.ctime++; onCreate(file); };
+	scans('a');
+	start('<% await tp.system.prompt("Mood") %>');
+	await run();
+	expect(textOf('a')).toBe(0);
+	answer();
+});
+
+it('a day at a time while a question is open, so quitting leaves one unfinished note at most', async () => {
+	templater({ question: true });
+	scans('a');
+	fs.writeFileSync(path.join(dir, 'b.json'), fs.readFileSync(path.join(dir, 'a.json'), 'utf-8').replace('12-23T', '12-22T').replace('Text of a', 'Text of b'));
+	start('<% await tp.system.prompt("Mood") %>');
+	await run();
+	expect([...vault.files.keys()].filter((name) => name.startsWith('Daily/'))).toEqual([NOTE]);
+	expect(state.snapshot.stuck).toHaveLength(2);
+
+	answer();
+	await wait(100_000);
+	expect(textOf('a')).toBe(1);
+	expect(vault.text.get('Daily/2026-12-22.md')).toContain('fine\n\n***\n\nText of b\n');
+});
+
+it.each([
+	['that is slow to say what it is doing', () => { templater({ saysSoAfter: 4_000, takes: 6_000 }); }],
+	['that does not say what it is doing', () => { templater({ takes: 6_000 }); vault.community['templater-obsidian'] = {}; }],
+])('a scan that a Templater %s wrote over is back by itself, once', async (_name, setUp) => {
+	setUp();
 	scans('a');
 	start('# <% tp.x %>');
 	await run();
-	jest.setSystemTime(Date.now() + 300_000);
-	await run();
-	expect(textOf('a')).toBe(0);
-	jest.setSystemTime(Date.now() + 300_000);
-	await run();
-	expect(textOf('a')).toBe(1);
-
-	vault.remove(NOTE);
-	vault.put('T.md', '# Day');
+	await wait(1_000);
 	scans('b');
 	await run();
 	expect(textOf('b')).toBe(1);
-
-	// A clock that was set back does not make a note new for hours.
-	vault.files.get(NOTE)!.stat = { ctime: Date.now() + 9_000_000, mtime: 0, size: 0 };
-	vault.text.set(NOTE, `${vault.text.get(NOTE)!}<% tp.x %>`);
-	scans('c');
+	notices = [];
+	await wait(6_000);
+	expect(textOf('b')).toBe(0); // written over
+	await wait(30_000);
+	expect([textOf('a'), textOf('b')]).toEqual([1, 1]);
+	expect(vault.text.get(NOTE)).toContain('# fine\n');
+	expect(vault.frontmatter(NOTE)).toEqual({ 'papersync-scans': ['a', 'b'] });
+	expect([notices, state.snapshot.stuck]).toEqual([[], []]);
 	await run();
-	expect(textOf('c')).toBe(1);
+	await wait(60_000);
+	expect([textOf('a'), textOf('b')]).toEqual([1, 1]);
+});
+
+it('a clock that was set back does not make a note new for hours', async () => {
+	templater();
+	vault.put(NOTE, 'Mine');
+	vault.files.get(NOTE)!.stat = { ctime: Date.now() + 9_000_000, mtime: 0, size: 0 };
+	scans('a');
+	start('');
+	await run();
+	expect(textOf('a')).toBe(1);
 });

@@ -66,9 +66,10 @@ export function removeFromProperty(frontmatter: Record<string, unknown>, propert
 // so no note is opened for it. It only ever answers "this one is in": a scan that is
 // not listed (its note was deleted, the property was edited, an old version imported
 // it, or Obsidian has not read that note yet) is unknown, and its own file decides.
-export function importedScans(app: App): Set<string> {
+export function importedScans(app: App, except: TFile | null = null): Set<string> {
 	const scans = new Set<string>();
 	for (const file of app.vault.getMarkdownFiles()) {
+		if (file === except) {continue;}
 		const value: unknown = app.metadataCache.getFileCache(file)?.frontmatter?.[SCANS_PROPERTY];
 		for (const id of listedIds(value)) {scans.add(id);}
 	}

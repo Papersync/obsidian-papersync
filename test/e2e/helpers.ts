@@ -239,7 +239,7 @@ export async function forgetConnection(): Promise<void> {
 		} }).app;
 		await app.plugins.disablePlugin('papersync');
 		app.saveLocalStorage('papersync-connection', null);
-		for (const key of ['papersync-welcomed', 'papersync-template-draft', 'papersync-unmarked']) {app.saveLocalStorage(key, null);}
+		for (const key of ['papersync-welcomed', 'papersync-template-draft', 'papersync-written']) {app.saveLocalStorage(key, null);}
 	});
 }
 

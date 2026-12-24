@@ -91,8 +91,8 @@ describe('The daily note template', function () {
 			w.app.vault.on('create', (file) => {
 				if (!file.path.endsWith('.md')) { return; }
 				window.setTimeout(() => {
-					pending.add(file.path);
 					void w.app.vault.read(file).then(async (text) => {
+						pending.add(file.path);
 						await answer;
 						await w.app.vault.modify(file, text.replace(/<%\*.*?-%>\n/, '').replace(/<%.*?%>/g, 'sunny'));
 						pending.delete(file.path);
@@ -128,6 +128,25 @@ describe('The daily note template', function () {
 			delete plugins.plugins['templater-obsidian'];
 			plugins.enabledPlugins.delete('templater-obsidian');
 		});
+	});
+
+	it('comes back by itself when another plugin writes its older copy over it, and only once', async function () {
+		await setTemplate('');
+		await setDailyNotes(true, 'TplOver', 'YYYY-MM-DD');
+		const notePath = `TplOver/${today()}.md`;
+		const marker = `OVER_${Date.now()}`;
+		expect(await scanAndWait(dir, marker)).toEqual([notePath]);
+		await browser.execute(async (p: string) => {
+			const { vault } = (window as unknown as { app: { vault: { getAbstractFileByPath: (p: string) => unknown; modify: (f: unknown, t: string) => Promise<void> } } }).app;
+			await vault.modify(vault.getAbstractFileByPath(p), 'The older copy\n');
+		}, notePath);
+		expect(await filesContaining(marker)).toEqual([]);
+		await browser.waitUntil(async () => (await filesContaining(marker)).length > 0, { timeout: 25_000, interval: 500, timeoutMsg: 'the scan never came back' });
+		await browser.pause(12_000);
+		const text = await readFile(notePath);
+		expect(text).toContain('The older copy\n\n***\n');
+		expect(text.split(`Body ${marker}`)).toHaveLength(2);
+		expect(await browser.execute(() => (window as unknown as { app: { loadLocalStorage: (k: string) => unknown } }).app.loadLocalStorage('papersync-written'))).toBeNull();
 	});
 
 	it('a missing template never stops an import, and the user is told', async function () {

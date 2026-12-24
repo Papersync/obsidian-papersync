@@ -5,15 +5,21 @@ import type { SyncError, SyncErrorType } from '@/errors/sync-error';
 // bytes, so only a changed file, a newer plugin or the user is worth another try.
 const FOR_GOOD = new Set<SyncErrorType>(['schema_mismatch', 'scan_newer_version', 'scan_too_large', 'obsidian_version']);
 
-export type StuckReason = Extract<
+// 'removed_from_note' comes from the look after writing (written-scans.ts), not from a try.
+export type StuckReason = 'removed_from_note' | Extract<
 	SyncErrorType,
 	'schema_mismatch' | 'scan_newer_version' | 'scan_too_large' | 'folder_access' | 'vault_write_failed' | 'drive_error' | 'permission_denied' | 'note_busy'
 >;
 // Not in here: what clears by itself (network, a file still in the cloud) and what is
 // wrong with the connection rather than with one scan.
-const REASONS: ReadonlySet<SyncErrorType> = new Set<StuckReason>([
+const REASONS: ReadonlySet<StuckReason | SyncErrorType> = new Set<StuckReason>([
 	'schema_mismatch', 'scan_newer_version', 'scan_too_large', 'folder_access', 'vault_write_failed', 'drive_error', 'permission_denied', 'note_busy',
 ]);
+
+/** The reason when it is in the scan's own file, so that waiting does not help; else null. */
+export function reasonInFile(error: SyncError): StuckReason | null {
+	return FOR_GOOD.has(error.type) && REASONS.has(error.type) ? error.type as StuckReason : null;
+}
 
 export interface StuckScan {
 	fileName: string;
@@ -37,10 +43,6 @@ interface Entry {
  */
 export class StuckScans {
 	private readonly entries = new Map<string, Entry>();
-
-	get size(): number {
-		return this.list.length;
-	}
 
 	/** For Settings: which files, and why. */
 	get list(): StuckScan[] {

@@ -488,10 +488,7 @@ describe('SyncEngine.processBatch', () => {
 		jest.useRealTimers();
 
 		expect(backend.markSynced).toHaveBeenCalledTimes(2);
-		expect(backend.markSynced).toHaveBeenCalledWith(
-			expect.objectContaining({ id: 'with' }),
-			expect.anything()
-		);
+		expect(backend.markSynced).toHaveBeenCalledWith(expect.objectContaining({ id: 'with' }));
 	});
 
 	it('keeps image-less refs when downloadImages is off (#11)', async () => {

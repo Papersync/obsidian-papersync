@@ -14,6 +14,7 @@ import type { SyncBackend } from '@/sync/sync-backend';
 import { ErrorHandler } from '@/errors/error-handler';
 import { createSyncError } from '@/errors/sync-error';
 import type { OAuthManager } from '@/auth/oauth-manager';
+import { WrittenScans } from '@/sync/written-scans';
 import { STRINGS } from '@/utils/strings';
 import { FakeVault } from '../fake-vault';
 import { settle } from '../settle';
@@ -30,13 +31,13 @@ let notices: string[];
 let opened: string[];
 
 // What this computer remembers between two starts.
-let unmarked: string[];
+let remembered: unknown;
 
 function sync(backend: SyncBackend = new FolderBackend(dir)): { engine: SyncEngine; state: SyncState } {
 	const state = new SyncState('');
-	const engine = new SyncEngine(backend, vault.app, config, new ErrorHandler(), state, undefined, {
-		load: () => unmarked, save: (ids) => { unmarked = ids; },
-	});
+	const written = new WrittenScans({ load: () => remembered, save: (saved) => { remembered = JSON.parse(JSON.stringify(saved)); } });
+	written.open('here');
+	const engine = new SyncEngine(backend, vault.app, config, new ErrorHandler(), state, undefined, written);
 	return { engine, state };
 }
 
@@ -52,7 +53,7 @@ beforeEach(() => {
 	vault = new FakeVault();
 	notices = [];
 	opened = [];
-	unmarked = [];
+	remembered = null;
 	jest.spyOn(obsidian, 'Notice').mockImplementation(function (m: string | DocumentFragment) {
 		notices.push(typeof m === 'string' ? m : (m.textContent ?? ''));
 	} as never);
@@ -117,79 +118,6 @@ describe('a note that changed after the import', () => {
 		await sync().engine.forceSyncNow();
 		expect(opened).toEqual(['scan.json']);
 		expect([...vault.text.values()]).toEqual(before);
-	});
-});
-
-it('a scan that could not be marked as imported is in its note once, whatever the cache knows', async () => {
-	write('scan');
-	const backend = new FolderBackend(dir);
-	const markSynced = jest.spyOn(backend, 'markSynced').mockRejectedValue(Object.assign(new Error('read-only'), { code: 'EROFS' }));
-	jest.useFakeTimers();
-	try {
-		const run = (engine: SyncEngine): Promise<void> => settle(engine.forceSyncNow({ quiet: true }));
-		const { engine } = sync(backend);
-		await run(engine);
-		// The mark is tried again as long as this session runs...
-		const tries = markSynced.mock.calls.length;
-		await run(engine);
-		expect(markSynced.mock.calls.length).toBeGreaterThan(tries);
-		expect(textOf('scan')).toBe(1);
-
-		// ...and once it worked, the note is enough.
-		markSynced.mockRestore();
-		await run(engine);
-		expect(synced('scan')).toBe(true);
-		engine.stop();
-	} finally {
-		jest.useRealTimers();
-	}
-	opened = [];
-	await sync().engine.forceSyncNow();
-	expect(opened).toEqual([]);
-
-	// After a restart that never marked it, with the notes not read yet: still once.
-	write('scan');
-	vault.cacheReady = false;
-	await sync().engine.forceSyncNow();
-	expect(textOf('scan')).toBe(1);
-});
-
-describe('a scan that is in its note but could not be marked', () => {
-	async function importUnmarked(): Promise<void> {
-		write('a');
-		const backend = new FolderBackend(dir);
-		jest.spyOn(backend, 'markSynced').mockRejectedValue(createSyncError('folder_access', 'EROFS'));
-		const { engine } = sync(backend);
-		await engine.forceSyncNow({ quiet: true });
-		vault.rename(NOTE, 'Archive/Meeting.md');
-		write('b');
-		await engine.forceSyncNow({ quiet: true });
-		engine.stop();
-	}
-
-	it('is not written again when its note was renamed, and marked as soon as that works', async () => {
-		await importUnmarked();
-		expect([textOf('a'), textOf('b')]).toEqual([1, 1]);
-		expect(synced('a')).toBe(false);
-
-		// After a restart too, so a note thrown away later does not come back.
-		await sync().engine.forceSyncNow({ quiet: true });
-		expect([synced('a'), synced('b')]).toEqual([true, true]);
-		expect(unmarked).toEqual([]);
-		vault.remove('Archive/Meeting.md');
-		await sync().engine.forceSyncNow({ quiet: true });
-		expect([textOf('a'), textOf('b')]).toEqual([0, 1]);
-	});
-
-	it('is forgotten when its file is gone', async () => {
-		await importUnmarked();
-		expect(unmarked).toEqual(['a', 'b']);
-		fs.rmSync(path.join(dir, 'b.json'));
-		const backend = new FolderBackend(dir);
-		jest.spyOn(backend, 'markSynced').mockRejectedValue(createSyncError('scan_missing', 'gone'));
-		await sync(backend).engine.forceSyncNow({ quiet: true });
-		expect(unmarked).toEqual([]);
-		expect(textOf('a')).toBe(1);
 	});
 });
 
@@ -318,6 +246,25 @@ describe('files that are still in the cloud', () => {
 		await pass(engine, true);
 		expect(ids.map(textOf)).toEqual([0, 0, 0, 1, 1, 1]);
 		expect(state.pendingCount).toBe(3);
+		engine.stop();
+	});
+
+	it('go round all of them when many never come down', async () => {
+		const ids = ['a', 'b', 'c', 'd', 'e', 'f'];
+		for (const id of ids) { write(id); }
+		evict(ids);
+		const backend = new FolderBackend(dir);
+		const fetchScan = backend.fetchScan.bind(backend);
+		let offline = true;
+		jest.spyOn(backend, 'fetchScan').mockImplementation((ref) => (offline || ['a', 'b', 'c'].includes(ref.id)
+			? Promise.reject(createSyncError('icloud_offloaded', 'not down yet')) : fetchScan(ref)));
+		const { engine } = sync(backend);
+		await pass(engine, true);
+		await pass(engine, true);
+		offline = false;
+		await pass(engine, true);
+		await pass(engine, true);
+		expect(ids.map(textOf)).toEqual([0, 0, 0, 1, 1, 1]);
 		engine.stop();
 	});
 

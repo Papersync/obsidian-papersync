@@ -180,62 +180,6 @@ describe('SyncEngine integration', () => {
 		expect(backend.markSyncedCalls).toHaveLength(1);
 	});
 
-	it('retries only the synced write-back after the note was written', async () => {
-		jest.useFakeTimers();
-		(backend.markSynced as jest.Mock)
-			.mockRejectedValueOnce(new HttpStatusError(503, 'Drive request failed (503): backend error'))
-			.mockImplementation(async (ref: ScanReference) => { backend.markSyncedCalls.push(ref); });
-		try {
-			const sync = engine.forceSyncNow();
-			await jest.advanceTimersByTimeAsync(5_000);
-			await sync;
-		} finally {
-			engine.stop();
-			jest.useRealTimers();
-		}
-
-		expect(mockVault.create).toHaveBeenCalledTimes(1);
-		expect(backend.fetchScan).toHaveBeenCalledTimes(1);
-		expect(backend.markSynced).toHaveBeenCalledTimes(2);
-		expect(backend.markSyncedCalls).toHaveLength(1);
-	});
-
-	it('does not append a scan again when its synced write-back keeps failing', async () => {
-		jest.useFakeTimers();
-		// A vault that keeps what was written, so the next pass appends to it.
-		let note: string | null = null;
-		const frontmatter = new Map<string, Record<string, unknown>>();
-		const notePath = 'PaperSync/2026-04-12.md';
-		mockVault.getAbstractFileByPath.mockImplementation((path: string) =>
-			path === notePath && note !== null ? Object.assign(new TFile(), { path }) : null
-		);
-		mockVault.create.mockImplementation(async (path: string, content: string) => { note = content; return Object.assign(new TFile(), { path }); });
-		const process = jest.fn(async (_f: unknown, fn: (d: string) => string) => { note = fn(note ?? ''); });
-		const vault = { ...mockVault, process };
-		(backend.markSynced as jest.Mock).mockRejectedValue(new HttpStatusError(503, 'Drive request failed (503): backend error'));
-		engine = new SyncEngine(backend, makeApp(vault, frontmatter), noteConfig, errorHandler, syncState);
-		try {
-			for (let pass = 0; pass < 2; pass++) {
-				const sync = engine.forceSyncNow();
-				await jest.advanceTimersByTimeAsync(10_000);
-				await sync;
-			}
-		} finally {
-			engine.stop();
-			jest.useRealTimers();
-		}
-
-		expect(mockVault.create).toHaveBeenCalledTimes(1);
-		// The second pass finds the id in papersync-scans and never touches the note.
-		expect(process).toHaveBeenCalledTimes(0);
-		expect(note!.match(/# Integration Test/g)).toHaveLength(1);
-		expect(note).not.toContain('%% papersync:');
-		expect(frontmatter.get(notePath)).toEqual({ 'papersync-scans': ['2026-04-12-143000'] });
-		// Three tries while it was imported, then one on every pass.
-		expect(backend.markSynced).toHaveBeenCalledTimes(4);
-		mockVault.create.mockReset().mockResolvedValue(Object.assign(new TFile(), { path: 'PaperSync/note.md' }));
-	});
-
 	it('does not mark synced if fetch fails', async () => {
 		(backend.fetchScan as jest.Mock).mockRejectedValue(new Error('Network error'));
 

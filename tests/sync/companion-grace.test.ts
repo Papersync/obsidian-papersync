@@ -47,6 +47,29 @@ describe('companion arrival grace', () => {
 	});
 });
 
+it('asks less and less often when no pass can deal with a scan, and stops in the end', async () => {
+	jest.useFakeTimers();
+	const at: number[] = [];
+	const began = Date.now();
+	const grace = new CompanionGrace(() => { at.push(Date.now() - began - COMPANION_GRACE_MS); return Promise.resolve(); });
+	grace.defer('stuck');
+	await jest.advanceTimersByTimeAsync(30 * 60_000);
+	expect(at).toEqual([0, 1_000, 3_000, 8_000, 38_000, 98_000, 398_000, 998_000]);
+	expect(grace.pendingCount).toBe(0);
+	expect(jest.getTimerCount()).toBe(0);
+
+	// One that is not due yet is still waited for.
+	grace.defer('a');
+	await jest.advanceTimersByTimeAsync(COMPANION_GRACE_MS + 997_000);
+	grace.defer('b');
+	await jest.advanceTimersByTimeAsync(2_000);
+	expect([grace.has('a'), grace.has('b')]).toEqual([false, true]);
+	await jest.advanceTimersByTimeAsync(COMPANION_GRACE_MS);
+	expect(at.length).toBeGreaterThan(16);
+	grace.pause();
+	jest.useRealTimers();
+});
+
 it('drops pending companions when their JSON disappears from discovery', async () => {
 	jest.useFakeTimers();
 	const retry = jest.fn().mockResolvedValue(undefined);

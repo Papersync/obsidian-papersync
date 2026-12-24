@@ -74,7 +74,8 @@ export class FakeVault {
 		return {
 			vault,
 			internalPlugins: { getPluginById: (id: string) => this.corePlugins[id] ?? null },
-			plugins: { enabledPlugins: new Set(Object.keys(this.community)), getPlugin: (id: string) => this.community[id] ?? null },
+			// Enabled for now only: such a plugin runs, and is not in the list of enabled ones.
+			plugins: { enabledPlugins: new Set(Object.keys(this.community).filter((id) => id !== 'templater-obsidian')), getPlugin: (id: string) => this.community[id] ?? null },
 			metadataCache: {
 				getFileCache: (file: TFile) => (this.cacheReady ? { frontmatter: this.frontmatter(file.path) } : null),
 				getFirstLinkpathDest: (link: string) => [...this.files.values()].find((f) =>

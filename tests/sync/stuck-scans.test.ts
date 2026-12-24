@@ -167,6 +167,70 @@ describe('Google Drive', () => {
 		expect(state.lastSyncTimestamp).toBe(at(11));
 	});
 
+	it('one that another computer imported is no longer listed, and no longer in the way', async () => {
+		const drive = new Drive();
+		drive.files.set('bad', { at: at(9), error: newer() }).set('later', { at: at(10) });
+		const { state, run, retry } = start(drive.connect());
+		await run();
+		expect(state.snapshot.stuck).toHaveLength(1);
+		vault.put('Notes/theirs.md', '---\npapersync-scans: [bad]\n---\nText of bad\n');
+		await retry();
+		expect(state.snapshot.stuck).toEqual([]);
+		expect(state.lastSyncTimestamp).toBe(at(10));
+		expect(textOf('bad')).toBe(1);
+	});
+
+	it('a scan waiting for its photo here that another computer imported is not asked about any more', async () => {
+		const drive = new Drive();
+		drive.files.set('first', { at: at(8), error: createSyncError('network_timeout', 'timeout') }).set('page', { at: at(9) });
+		const backend = drive.connect();
+		const listed = jest.spyOn(backend, 'discoverUnsynced');
+		const state = new SyncState('');
+		const engine = new SyncEngine(backend, vault.app, { ...config, downloadImages: true }, new ErrorHandler(), state);
+		await settle(engine.forceSyncNow({ quiet: true }));
+		expect(state.pendingCount).toBe(2);
+		vault.put('Notes/theirs.md', '---\npapersync-scans: [first, page]\n---\n');
+		await settle(engine.forceSyncNow({ quiet: true }));
+		expect(state.pendingCount).toBe(0);
+		listed.mockClear();
+		await settle(new Promise((resolve) => setTimeout(resolve, 600_000)));
+		expect(listed).not.toHaveBeenCalled();
+		engine.stop();
+	});
+
+	it('stopping in the middle does not count the scans that were not tried', async () => {
+		const drive = new Drive();
+		drive.files.set('u1', { at: at(7) }).set('u2', { at: at(8) }).set('in', { at: at(10) });
+		vault.put('Notes/before.md', '---\npapersync-scans: [in]\n---\n');
+		const backend = drive.connect();
+		const { engine, state, run } = start(backend);
+		const fetchScan = backend.fetchScan.bind(backend);
+		backend.fetchScan = (ref) => { engine.stop(); return fetchScan(ref); };
+		await run();
+		expect([textOf('u1'), textOf('u2')]).toEqual([1, 0]);
+		expect(state.lastSyncTimestamp).toBe(at(7));
+	});
+
+	it.each([[['u1'], at(7)], [['u1', 'u2'], at(10)]])('nor does storage that goes away in the middle (%j)', async (ids, reached) => {
+		const drive = new Drive();
+		ids.forEach((id, i) => drive.files.set(id, { at: at(7 + i) }));
+		drive.files.set('in', { at: at(10) });
+		if (ids.length === 1) { drive.files.set('u2', { at: at(8) }); }
+		vault.put('Notes/before.md', '---\npapersync-scans: [in]\n---\n');
+		const backend = drive.connect();
+		let gone!: (error: SyncError) => void;
+		backend.setOnUnavailable = (callback) => { gone = callback; };
+		const { state, run } = start(backend);
+		const fetchScan = backend.fetchScan.bind(backend);
+		backend.fetchScan = (ref) => {
+			if (ref.id === ids.at(-1)) { gone(createSyncError('folder_missing', 'unplugged')); }
+			return fetchScan(ref);
+		};
+		await run();
+		expect(ids.map(textOf)).toEqual(ids.map(() => 1));
+		expect(state.lastSyncTimestamp).toBe(reached);
+	});
+
 	it('stays behind the oldest of several', async () => {
 		const drive = new Drive();
 		drive.files.set('a', { at: at(7) }).set('b', { at: at(8), error: newer() }).set('c', { at: at(9) }).set('d', { at: at(10), error: newer() }).set('e', { at: at(11) });

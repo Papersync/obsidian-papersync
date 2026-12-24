@@ -33,11 +33,17 @@ function overrideMs(supplier: GraceOverrideSupplier | undefined, windowMs: numbe
 	return value;
 }
 
+// After the window a pass imports the scan as it is. When none can (busy, offline), the
+// next tries come further and further apart, and after the last one the scan is no longer
+// waited for: whoever lists it next starts over.
+const OVERDUE_MS = [1_000, 2_000, 5_000, 30_000, 60_000, 300_000, 600_000] as const;
+
 /** A bounded window for JSON-first uploads. No batch sleeps or lost cursors. */
 export class CompanionGrace {
 	private deadlines = new Map<string, number>();
 	private timer: number | null = null;
 	private paused = false;
+	private overdueTries = 0;
 
 	constructor(
 		private readonly retry: () => Promise<void>,
@@ -114,7 +120,18 @@ export class CompanionGrace {
 		if (this.paused || this.timer !== null || this.deadlines.size === 0) {
 			return;
 		}
-		const wait = Math.max(1000, Math.min(...this.deadlines.values()) - Date.now());
+		const left = Math.min(...this.deadlines.values()) - Date.now();
+		if (left > 0) {
+			this.overdueTries = 0;
+		} else if (this.overdueTries >= OVERDUE_MS.length) {
+			for (const [id, deadline] of this.deadlines) {
+				if (deadline <= Date.now()) {this.deadlines.delete(id);}
+			}
+			this.overdueTries = 0;
+			this.schedule();
+			return;
+		}
+		const wait = left > 0 ? Math.max(OVERDUE_MS[0], left) : OVERDUE_MS[this.overdueTries++]!;
 		this.timer = window.setTimeout(() => {
 			this.timer = null;
 			// A busy/offline engine may decline a pass. Preserve the deadline and
