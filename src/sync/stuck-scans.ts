@@ -7,12 +7,12 @@ const FOR_GOOD = new Set<SyncErrorType>(['schema_mismatch', 'scan_newer_version'
 
 export type StuckReason = Extract<
 	SyncErrorType,
-	'schema_mismatch' | 'scan_newer_version' | 'scan_too_large' | 'folder_access' | 'vault_write_failed' | 'drive_error' | 'permission_denied'
+	'schema_mismatch' | 'scan_newer_version' | 'scan_too_large' | 'folder_access' | 'vault_write_failed' | 'drive_error' | 'permission_denied' | 'note_busy'
 >;
 // Not in here: what clears by itself (network, a file still in the cloud) and what is
 // wrong with the connection rather than with one scan.
 const REASONS: ReadonlySet<SyncErrorType> = new Set<StuckReason>([
-	'schema_mismatch', 'scan_newer_version', 'scan_too_large', 'folder_access', 'vault_write_failed', 'drive_error', 'permission_denied',
+	'schema_mismatch', 'scan_newer_version', 'scan_too_large', 'folder_access', 'vault_write_failed', 'drive_error', 'permission_denied', 'note_busy',
 ]);
 
 /** The scan's own file is why: waiting does not help. */

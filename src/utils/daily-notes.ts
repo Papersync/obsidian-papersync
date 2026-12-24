@@ -7,6 +7,8 @@ export interface DailyNotesConfig {
 	enabled: boolean;
 	folder: string;
 	format: string;
+	// The template for new daily notes, as typed there ('' = none).
+	template: string;
 }
 
 interface InternalPlugin {
@@ -24,6 +26,7 @@ const DEFAULT_CONFIG: DailyNotesConfig = {
 	enabled: false,
 	folder: '',
 	format: 'YYYY-MM-DD',
+	template: '',
 };
 
 export function getDailyNotesConfig(app: App): DailyNotesConfig {
@@ -43,8 +46,10 @@ export function getDailyNotesConfig(app: App): DailyNotesConfig {
 		const folder = (typeof options.folder === 'string' ? options.folder : DEFAULT_CONFIG.folder).replace(/\/+$/, '');
 		const format = typeof options.format === 'string' && options.format ? options.format : DEFAULT_CONFIG.format;
 
+		const template = typeof options.template === 'string' ? options.template : DEFAULT_CONFIG.template;
+
 		logger.info(`Daily notes config — folder: "${folder}", format: "${format}"`);
-		return { enabled: true, folder, format };
+		return { enabled: true, folder, format, template };
 	} catch {
 		logger.warn('Failed to read daily notes config');
 		return DEFAULT_CONFIG;
@@ -53,7 +58,10 @@ export function getDailyNotesConfig(app: App): DailyNotesConfig {
 
 // obsidian.d.ts types `moment` as a namespace import that is not callable under
 // esModuleInterop, although the runtime value is the moment function.
-export const momentOf = moment as unknown as (date: Date) => { format(pattern: string): string };
+export const momentOf = moment as unknown as (date: Date) => {
+	format(pattern: string): string;
+	add(amount: number, unit: string): { format(pattern: string): string };
+};
 
 // The date tokens a folder may hold. Each is formatted by Obsidian's moment, so
 // month and weekday names follow the app language exactly as Daily notes and

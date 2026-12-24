@@ -137,7 +137,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 // `daily` is the core Daily notes config at load time; only the v5 step reads it.
 export function migrateSettings(
 	data: Record<string, unknown>,
-	daily: DailyNotesConfig = { enabled: false, folder: '', format: DEFAULT_CUSTOM_FILE_NAME }
+	daily: DailyNotesConfig = { enabled: false, folder: '', format: DEFAULT_CUSTOM_FILE_NAME, template: '' }
 ): Record<string, unknown> {
 	const version = typeof data.settingsVersion === 'number' ? data.settingsVersion : 0;
 

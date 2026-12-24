@@ -93,7 +93,7 @@ describe('while the photo is not there', () => {
 		notices = [];
 		photoArrives();
 		await wait(600_000);
-		expect(vault.text.get(NOTE)).toMatch(/^---\npapersync-scans:\n {2}- scan\n---\n\n+## /);
+		expect(vault.text.get(NOTE)).toMatch(/^---\npapersync-scans:\n {2}- scan\n---\n# Day\n\n\*\*\*\n\n## /);
 		expect(vault.text.get(NOTE)!.endsWith(WHOLE)).toBe(true);
 		expect(Buffer.from(vault.binary.get(PHOTO)!).toString()).toBe('photo of scan');
 		expect(synced()).toBe(true);
@@ -224,6 +224,24 @@ describe('attachments kept beside the note', () => {
 		photoArrives();
 		await computer(undefined, beside).sync();
 		expect(pictures()).toEqual(['papersync-scan.jpg']);
+	});
+
+	it.each([['stays', ''], ['is moved by its template', 'Journal/2026-12-23.md']])('a note that is busy first and %s: one photo, however often it is tried', async (_name, moved) => {
+		vault.attachmentSetting = './assets';
+		vault.put('T.md', '# <% question %>\n');
+		const pending = new Set<string>();
+		vault.community['templater-obsidian'] = { templater: { files_with_pending_templates: pending } };
+		vault.onCreate = (file) => { if (file.path === NOTE) { pending.add(NOTE); } };
+		writeText();
+		photoArrives();
+		await computer(undefined, beside).sync();
+		expect(pictures()).toEqual(['Daily/assets/papersync-scan.jpg']);
+		if (moved) { vault.rename(NOTE, moved); }
+		vault.text.set(moved || NOTE, '# Fine\n');
+		pending.clear();
+		await wait(100_000);
+		expect(vault.text.get(moved || NOTE)).toContain('Text of scan\n\n> [!abstract]- Source\n> ![[Daily/assets/papersync-scan.jpg]]\n');
+		expect(pictures()).toEqual(['Daily/assets/papersync-scan.jpg']);
 	});
 
 	it('Obsidian quits after the text and before its name: the scan is in the note once', async () => {

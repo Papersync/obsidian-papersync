@@ -1,13 +1,13 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { closeSettings, focusSettingsUI, openPluginSettings, switchToMainWindow, vaultBasePath } from './helpers';
-import { getDestination, scanAndWait, setDailyNotes, setDestination, waitForDestinationUI } from './destination-helpers';
+import { getDestination, readFile, scanAndWait, setDailyNotes, setDestination, waitForDestinationUI, writeVaultFile } from './destination-helpers';
 
 // First setup copies Periodic Notes' daily folder and format into the custom
 // fields, ahead of core Daily notes, when Periodic Notes (0.0.17, the real
 // community plugin) has daily notes on. A one-time copy: never followed after.
 
-type PeriodicDaily = { enabled: boolean; folder?: string; format?: string };
+type PeriodicDaily = { enabled: boolean; folder?: string; format?: string; template?: string };
 
 // The way the Community plugins toggle does it (enabledPlugins updated and saved).
 async function setPeriodicPlugin(on: boolean): Promise<void> {
@@ -124,6 +124,25 @@ describe('First setup with Periodic Notes', function () {
 		const hits = await scanAndWait(dir, `PERIODIC_AFTER_${Date.now()}`);
 		expect(hits).toHaveLength(1);
 		expect(hits[0]!.startsWith('Journal/Daily/')).toBe(true);
+	});
+
+	it('starts a new daily note from the Periodic Notes template, as Periodic Notes does', async function () {
+		await setDailyNotes(false);
+		await writeVaultFile('Templates/PeriodicDay.md', '# {{title}}\n\nYesterday: {{yesterday}}\n\n- [ ] Stretch\n');
+		await setPeriodicDaily({ enabled: true, folder: 'Journal/Daily', format: '[Tpl] YYYY-MM-DD', template: 'Templates/PeriodicDay' });
+		await firstSetup(dir);
+		const periodicNote = await periodicOpensToday();
+		const theirs = await readFile(periodicNote);
+		expect(theirs).toContain('- [ ] Stretch');
+		await browser.execute(async (p: string) => {
+			const { vault } = (window as unknown as { app: { vault: { getAbstractFileByPath: (p: string) => unknown; delete: (f: unknown) => Promise<void> } } }).app;
+			await vault.delete(vault.getAbstractFileByPath(p));
+		}, periodicNote);
+
+		expect(await scanAndWait(dir, `PERIODIC_TPL_${Date.now()}`)).toEqual([periodicNote]);
+		const ours = (await readFile(periodicNote)).replace(/^---\n[\s\S]*?\n---\n/, '');
+		expect(ours.startsWith(`${theirs.trimEnd()}\n\n***\n`)).toBe(true);
+		await setPeriodicDaily({ enabled: true, template: '' });
 	});
 
 	it('prefers Periodic Notes over core Daily notes, month names included', async function () {

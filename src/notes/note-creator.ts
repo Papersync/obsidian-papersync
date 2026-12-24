@@ -1,18 +1,25 @@
-import { App, Vault, TFile, getFrontMatterInfo, normalizePath } from 'obsidian';
+import { App, Notice, Vault, TFile, getFrontMatterInfo, normalizePath } from 'obsidian';
+import type { FileManager } from 'obsidian';
 import { scanTitle } from '@papersync/scan-format';
 import { renderTemplate } from '@/notes/template-engine';
 import { MAX_SUMMARY_CHARS, MAX_TITLE_CHARS, clampLength, neutralizeMarkdown } from '@/notes/untrusted-text';
 import type { TemplateContext } from '@/notes/template-engine';
+import { splitTemplate } from '@/notes/template-properties';
 import { attachmentBaseName, saveImageToVault } from '@/notes/image-handler';
 import type { ScanFile } from '@/validation/scan-file-schema';
 import { getDailyNotesConfig, momentOf } from '@/utils/daily-notes';
 import type { DailyNotesConfig } from '@/utils/daily-notes';
 import { folderPattern, resolveNotePath } from '@/notes/scan-destination';
 import type { SaveTo } from '@/notes/scan-destination';
+import { dailyNoteStart, hasBody, readTemplate } from '@/notes/daily-template';
+import { BusyNotes } from '@/notes/busy-notes';
 import { renderWithoutPhoto } from '@/notes/without-photo';
-import { SCANS_PROPERTY, addScan, listedIds, listsScan, noteProperties } from '@/notes/scan-records';
+import { SCANS_PROPERTY, addMissingProperties, addScan, listedIds, listsScan, noteProperties } from '@/notes/scan-records';
 import { ensureFolderExists } from '@/utils/vault';
+import { isSyncError } from '@/errors/error-handler';
+import { errorMessage } from '@/utils/error-message';
 import { logger } from '@/utils/logger';
+import { STRINGS } from '@/utils/strings';
 
 // The note lists the scans written into it (papersync-scans, see scan-records.ts). The
 // import checks it before appending, so a scan whose "synced" flag could not be
@@ -41,10 +48,10 @@ function hasLegacyMarker(content: string, scanId: string): boolean {
 	return content.split('\n').some((line) => line.trimEnd() === marker);
 }
 
-// A note opens with frontmatter when its first line is '---'. Only the template may
-// open it: scan text placed first would become the note's properties (a forged
-// papersync-scans list included). A leading line break keeps that text in the body,
-// where it renders as it does when appended under an earlier scan.
+// A note opens with frontmatter when its first line is '---'. What is written into a note
+// is always text (see template-properties.ts for the template's properties): placed
+// first, it would become properties, a forged papersync-scans list included. A leading
+// line break keeps it in the body.
 const FRONTMATTER_FENCE = /^---[ \t]*(?:\r?\n|$)/;
 
 // Whether the note has this text in it, on lines of its own.
@@ -99,13 +106,18 @@ export class NoteCreator {
 	private app: App;
 	private vault: Vault;
 	readonly config: NoteCreatorConfig;
+	private readonly busyNotes: BusyNotes;
+	// The template last reported as unreadable: a backlog of thirty days says it once.
+	private reportedTemplate: string | null = null;
 	private readonly writtenTo = new Set<TFile>();
-	// Where the photo of a scan that is not in its note yet goes: every try uses the same file.
+	// Where the photo of a scan that is not in its note yet goes: every try uses the same file,
+	// also when a template moves the note meanwhile.
 	private readonly photoFolders = new Map<string, string>();
 
 	constructor(app: App, vault: Vault, config: NoteCreatorConfig) {
 		this.app = app;
 		this.vault = vault;
+		this.busyNotes = new BusyNotes(app);
 		this.config = config;
 	}
 
@@ -134,10 +146,11 @@ export class NoteCreator {
 		// The daily note (folder and format read live) or the custom folder and file.
 		const notePath = resolveNotePath(createdDate, config, dailyConfig);
 
-		const found = this.vault.getAbstractFileByPath(notePath);
+		const found = this.vault.getAbstractFileByPath(notePath) ?? this.busyNotes.movedFrom(notePath);
 		// Only a file (not a folder) at this path counts as an append target.
-		const target = found instanceof TFile ? found : null;
+		let target = found instanceof TFile ? found : null;
 		if (target) {
+			await this.busyNotes.settled(target);
 			const listed: unknown = this.app.metadataCache.getFileCache(target)?.frontmatter?.[SCANS_PROPERTY];
 			if (!again && listedIds(listed).includes(scanId)) {
 				logger.info(`Scan ${scanId} is already listed in ${target.path}, not appending it again`);
@@ -164,20 +177,35 @@ export class NoteCreator {
 		if (parentFolder) {
 			await ensureFolderExists(this.vault, parentFolder);
 		}
+		if (found === null) {
+			// A note that has to be created starts from the user's own template, and is a note
+			// of its own first: another plugin may fill that template in.
+			const start = await this.dailyStart(notePath, createdDate, dailyConfig);
+			if (start === null) {
+				target = await this.newNote(notePath);
+			} else if (start !== '') {
+				this.busyNotes.refuseMoreQuestions(start);
+				target = await this.vault.create(notePath, start);
+				this.busyNotes.made(target);
+				logger.info(`Created daily note ${notePath} from its template`);
+				await this.busyNotes.settled(target);
+			}
+		}
+		const template = splitTemplate(config.templateString);
 		const context = (belowText: boolean, image = imagePath): TemplateContext => this.contextFor(scanFile, dailyConfig, image, belowText);
 		const render = (belowText: boolean, image = imagePath): string => {
 			const rendered = image === ''
-				? this.textOnly(config.templateString, context(belowText, image))
-				: renderTemplate(config.templateString, context(belowText, image));
+				? this.textOnly(template.body, context(belowText, image))
+				: renderTemplate(template.body, context(belowText, image));
 			return `${rendered.trimEnd()}\n`;
 		};
 		// What the note holds when this scan is all of it (a new or empty note).
 		const wholeNote = (): string => {
 			const rendered = render(false);
-			return FRONTMATTER_FENCE.test(rendered) && !FRONTMATTER_FENCE.test(config.templateString) ? `\n${rendered}` : rendered;
+			return FRONTMATTER_FENCE.test(rendered) ? `\n${rendered}` : rendered;
 		};
 		const list = async (note: TFile, content: string): Promise<void> => {
-			if (noteProperties(content) !== null) {await this.listScan(note, scanId);}
+			if (noteProperties(content) !== null) {await this.listScan(note, scanId, template.properties(context(false)));}
 		};
 
 		if (!target) {
@@ -216,7 +244,7 @@ export class NoteCreator {
 			added = !isThere(content);
 			if (!added) {return content;}
 			const trimmed = content.trimEnd();
-			return trimmed === '' ? wholeNote() : `${trimmed}\n\n${besideOpenDivider(content, render(true))}`;
+			return trimmed === '' ? wholeNote() : `${trimmed}\n\n${besideOpenDivider(content, render(hasBody(trimmed)))}`;
 		});
 		this.writtenTo.add(target);
 		this.photoFolders.delete(scanId);
@@ -229,6 +257,59 @@ export class NoteCreator {
 	async lists(file: TFile, scanId: string): Promise<boolean | null> {
 		const properties = noteProperties(await this.vault.read(file));
 		return properties && listedIds(properties[SCANS_PROPERTY]).includes(scanId);
+	}
+
+	/** Another plugin is working on the note: what it holds now may not last. */
+	isBusy(file: TFile): boolean {
+		return this.busyNotes.isBusy(file);
+	}
+
+	private async dailyStart(notePath: string, date: Date, daily: DailyNotesConfig): Promise<string | null> {
+		const { text, unreadable } = await dailyNoteStart(this.app, notePath, date, daily);
+		if (text !== null) {this.report(unreadable, STRINGS.NOTICE_DAILY_TEMPLATE);}
+		return text;
+	}
+
+	private report(unreadable: string | null, notice: (template: string) => string): void {
+		if (unreadable !== null && unreadable !== this.reportedTemplate) {
+			new Notice(notice(unreadable), 10_000);
+		}
+		this.reportedTemplate = unreadable;
+	}
+
+	// Obsidian 1.16 has a "Default template for new notes", which it uses for every note that
+	// is not a daily one. Obsidian makes the note and fills the template in, so a date in it is
+	// the day the note is made. Null when there is no such template: the note is then made
+	// as before.
+	private async newNote(notePath: string): Promise<TFile | null> {
+		const fileManager: Partial<FileManager> = this.app.fileManager;
+		const template = this.obsidianSetting('newFileTemplate')?.trim();
+		if (!template || typeof fileManager.createNewNote !== 'function') {return null;}
+		let made: TFile;
+		try {
+			// Obsidian says it for every note when there is no such template.
+			const text = await readTemplate(this.app, template);
+			this.busyNotes.refuseMoreQuestions(text);
+			made = await fileManager.createNewNote({ parent: this.vault.getRoot(), name: notePath });
+		} catch (err) {
+			if (isSyncError(err)) {throw err;}
+			logger.warn(`Could not start ${notePath} from the template ${template}: ${errorMessage(err)}`);
+			this.report(template, STRINGS.NOTICE_NEW_NOTE_TEMPLATE);
+			return null;
+		}
+		this.report(null, STRINGS.NOTICE_NEW_NOTE_TEMPLATE);
+		if (made.path !== notePath) {
+			// Someone else made this note a moment ago, so Obsidian chose the name after it.
+			await this.app.fileManager.trashFile(made);
+			const theirs = this.vault.getAbstractFileByPath(notePath);
+			if (!(theirs instanceof TFile)) {return null;}
+			made = theirs;
+		} else {
+			logger.info(`Created note ${notePath} from the template for new notes`);
+			this.busyNotes.made(made);
+		}
+		await this.busyNotes.settled(made);
+		return made;
 	}
 
 	private contextFor(scanFile: ScanFile, daily: DailyNotesConfig, imagePath: string, belowText: boolean): TemplateContext {
@@ -273,12 +354,18 @@ export class NoteCreator {
 		return lines.join('\n');
 	}
 
-	// Lists the scan in the note's properties. Every other property is kept, the
-	// properties are created when absent, and an id is never listed twice. A failure (e.g. unparseable YAML) must not fail the import: the block is
+	// Lists the scan in the note's properties, with those its template brings. Every other
+	// property is kept, the properties are created when absent, and an id is never listed
+	// twice. A failure (e.g. unparseable YAML) must not fail the import: the block is
 	// already written, and throwing would make the retry append it again.
-	private async listScan(file: TFile, scanId: string): Promise<void> {
+	private async listScan(
+		file: TFile,
+		scanId: string,
+		properties: Record<string, unknown>
+	): Promise<void> {
 		try {
 			await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+				addMissingProperties(frontmatter, properties);
 				addScan(frontmatter, scanId);
 			});
 		} catch (err) {

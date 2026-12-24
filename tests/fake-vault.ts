@@ -16,6 +16,10 @@ export class FakeVault {
 	readonly reads: string[] = [];
 	/** Obsidian's "Default location for new attachments". null: this version does not say. */
 	attachmentSetting: string | null = '/';
+	/** Obsidian 1.16's "Default template for new notes". null: an older version without it. */
+	newNoteTemplate: string | null = null;
+	/** Called right before Obsidian makes a note from it. */
+	beforeNewNote: () => void = () => undefined;
 	/** Obsidian's storage for this vault on this computer. */
 	storage: Record<string, unknown> = {};
 	/** How many bytes of a photo reach the disk (all of them when not set). */
@@ -89,7 +93,8 @@ export class FakeVault {
 				return Promise.resolve();
 			},
 			modifyBinary: (file: TFile, data: ArrayBuffer) => { this.binary.set(file.path, data.slice(0, this.diskFull ?? data.byteLength)); return Promise.resolve(); },
-			getConfig: (key: string) => (key === 'attachmentFolderPath' && this.attachmentSetting !== null ? this.attachmentSetting : undefined),
+			getConfig: (key: string) => ({ attachmentFolderPath: this.attachmentSetting, newFileTemplate: this.newNoteTemplate })[key] ?? undefined,
+			getRoot: () => ({ path: '/' }),
 			createFolder: (path: string) => { this.folders.push(path); return Promise.resolve(); },
 			adapter: { stat: (path: string) => Promise.resolve(this.binary.has(path) ? { size: this.binary.get(path)!.byteLength } : null) },
 			process: (file: TFile, fn: (data: string) => string) => {
@@ -112,6 +117,16 @@ export class FakeVault {
 					[link, `${link}.md`].some((l) => f.path === l || f.path.endsWith(`/${l}`))) ?? null,
 			},
 			fileManager: {
+				trashFile: (file: TFile) => { this.remove(file.path); return Promise.resolve(); },
+				// As Obsidian 1.16.2 does it: dates are those of now, and a taken name gets a number.
+				createNewNote: this.newNoteTemplate === null ? undefined : ({ parent, name }: { parent: { path: string }; name: string }) => {
+					expect(parent.path).toBe('/');
+					this.beforeNewNote();
+					const text = this.text.get(this.newNoteTemplate!) ?? this.text.get(`${this.newNoteTemplate!}.md`)!;
+					let path = name;
+					for (let n = 1; this.files.has(path); n++) { path = name.replace(/\.md$/, ` ${n}.md`); }
+					return vault.create(path, text.replace(/\{\{date\}\}/g, () => new Date().toISOString().slice(0, 10)));
+				},
 				// As Obsidian 1.13.4 to 1.16.2 do it: a note that does not exist counts as the vault root.
 				getAvailablePathForAttachment: (name: string, notePath: string) => {
 					const setting = this.attachmentSetting ?? './';

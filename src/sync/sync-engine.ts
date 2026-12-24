@@ -282,9 +282,16 @@ export class SyncEngine {
 				new Notice(STRINGS.NOTICE_SYNCING(workCount));
 			};
 
+			// One busy note can hold up several scans.
+			let saidBusy = !manual && this.stuck.list.some(({ reason }) => reason === 'note_busy');
 			const isKnown = (ref: ScanReference, error: SyncError): boolean => {
 				// How many scans wait for their download is said once, at the end.
 				if (error.type === 'icloud_offloaded') {return true;}
+				if (error.type === 'note_busy') {
+					const said = saidBusy;
+					saidBusy = true;
+					return said;
+				}
 				return !manual && this.stuck.isKnown(ref, error);
 			};
 
@@ -585,6 +592,7 @@ export class SyncEngine {
 		const { note } = look;
 		// The user deleted the note: that is an answer too.
 		if (this.app.vault.getAbstractFileByPath(note.path) !== note) {return null;}
+		if (this.noteCreator.isBusy(note)) {return retryPause(look.putOff++);}
 		const listed = await this.noteCreator.lists(note, scanId);
 		// What Obsidian remembers of this note itself can be older than the note.
 		if (listed || importedScans(this.app, note).has(scanId)) {return null;}

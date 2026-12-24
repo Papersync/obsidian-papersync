@@ -781,10 +781,11 @@ describe('NoteCreator with hostile scan text', () => {
 		expect(frontmatter.get(NOTE)).toMatchObject({ title: 'T', 'papersync-scans': ['undefined'] });
 	});
 
-	it('keeps frontmatter the template itself opens with', async () => {
+	it('keeps the properties the template itself opens with', async () => {
 		creator.config.templateString = '---\ntags: scan\n---\n{{ps_markdown}}';
 		await creator.createOrAppend(makeScanFile({ markdown: 'Body' }), null, 'scan-1');
 
-		expect(content).toBe('---\ntags: scan\n---\nBody\n');
+		expect(content).toBe('Body\n');
+		expect(frontmatter.get(NOTE)).toMatchObject({ tags: 'scan', 'papersync-scans': ['scan-1'] });
 	});
 });
