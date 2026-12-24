@@ -16,7 +16,10 @@ async function openNote(app: App, path: string, event: MouseEvent): Promise<void
 		new Notice(STRINGS.NOTICE_NOTE_GONE(noteName(path)));
 		return;
 	}
-	await app.workspace.getLeaf(Keymap.isModEvent(event)).openFile(file);
+	const leaf = app.workspace.getLeaf(Keymap.isModEvent(event));
+	await leaf.openFile(file);
+	// The message may have been shown in the Settings window, with the note behind it.
+	leaf.getContainer().win.focus();
 }
 
 function show(app: App, text: string, linkText: string, path: string, duration = ADDED_NOTICE_MS): void {

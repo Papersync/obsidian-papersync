@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { closeFirstRunSettings, configureFolderBackend, switchToMainWindow, syncNow, vaultBasePath, writeScan } from './helpers';
+import { clickButtonWhenPresent, closeFirstRunSettings, closeSettings, configureFolderBackend, focusSettingsUI, openPluginSettings, switchToMainWindow, syncNow, vaultBasePath, writeScan } from './helpers';
 
 // After an import, the notice names the note the scan went into and opens it.
 
@@ -48,6 +48,34 @@ describe('Where a scan went', function () {
 		expect(await noticeWith('added 1 scan')).toBe('Papersync: added 1 scan to 2026-02-03');
 		await clickNoticeLink('added 1 scan');
 		await browser.waitUntil(async () => (await activeNote()) === 'Added/2026-02-03.md', { timeout: 5000, interval: 100, timeoutMsg: 'the click never opened the note' });
+	});
+
+	it('brings the note to the front when the message was in the Settings window', async function () {
+		await browser.execute(() => {
+			const w = window as unknown as { papersyncFocused: number; focus: () => void };
+			const focus = w.focus.bind(window);
+			w.papersyncFocused = 0;
+			w.focus = () => { w.papersyncFocused++; focus(); };
+		});
+		await openPluginSettings();
+		await (await browser.$('.papersync-custom-folder .setting-item-name')).click(); // the active window
+		scan('added-front', '2026-02-02T10:00:00.000Z');
+		await clickButtonWhenPresent('Sync now');
+		const inSettings = async (): Promise<boolean> => {
+			await focusSettingsUI();
+			return browser.execute(() => Array.from(document.querySelectorAll('.notice')).some((n) => (n.textContent ?? '').includes('2026-02-02')));
+		};
+		await browser.waitUntil(inSettings, { timeout: 10_000, interval: 200, timeoutMsg: 'the message was not in the Settings window' });
+		await switchToMainWindow();
+		await browser.execute(() => { (window as unknown as { papersyncFocused: number }).papersyncFocused = 0; });
+		await focusSettingsUI();
+		await clickNoticeLink('2026-02-02');
+		await switchToMainWindow();
+		await browser.waitUntil(async () => (await activeNote()) === 'Added/2026-02-02.md', { timeout: 5000, interval: 100, timeoutMsg: 'the click never opened the note' });
+		await browser.waitUntil(async () => browser.execute(() => (window as unknown as { papersyncFocused: number }).papersyncFocused > 0), {
+			timeout: 5000, interval: 100, timeoutMsg: 'the main window was left behind Settings',
+		});
+		await closeSettings();
 	});
 
 	it('counts scans over several notes and opens the last one', async function () {

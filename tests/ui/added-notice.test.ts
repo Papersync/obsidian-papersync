@@ -4,14 +4,15 @@ import type { App } from 'obsidian';
 import { showScansAdded } from '@/ui/added-notice';
 import { STRINGS } from '@/utils/strings';
 
-function makeApp(notes: string[]): { app: App; openFile: jest.Mock; getLeaf: jest.Mock } {
+function makeApp(notes: string[]): { app: App; openFile: jest.Mock; getLeaf: jest.Mock; focus: jest.Mock } {
 	const openFile = jest.fn().mockResolvedValue(undefined);
-	const getLeaf = jest.fn(() => ({ openFile }));
+	const focus = jest.fn();
+	const getLeaf = jest.fn(() => ({ openFile, getContainer: () => ({ win: { focus } }) }));
 	const app = {
 		vault: { getAbstractFileByPath: (path: string) => notes.includes(path) ? Object.assign(new TFile(), { path }) : null },
 		workspace: { getLeaf },
 	} as unknown as App;
-	return { app, openFile, getLeaf };
+	return { app, openFile, getLeaf, focus };
 }
 
 describe('showScansAdded', () => {
@@ -26,11 +27,11 @@ describe('showScansAdded', () => {
 	const link = (): HTMLAnchorElement => (shown[0] as DocumentFragment).querySelector('a')!;
 	const click = async (init: MouseEventInit = {}): Promise<void> => {
 		link().dispatchEvent(new MouseEvent('click', { cancelable: true, ...init }));
-		await Promise.resolve();
+		await new Promise((resolve) => setTimeout(resolve, 0));
 	};
 
 	it('names the note and opens it on click', async () => {
-		const { app, openFile, getLeaf } = makeApp(['Daily/2026-12-23.md']);
+		const { app, openFile, getLeaf, focus } = makeApp(['Daily/2026-12-23.md']);
 
 		showScansAdded(app, ['Daily/2026-12-23.md']);
 		expect(text()).toBe('Papersync: added 1 scan to 2026-12-23');
@@ -38,6 +39,8 @@ describe('showScansAdded', () => {
 		await click();
 		expect(getLeaf).toHaveBeenCalledWith(false);
 		expect(openFile).toHaveBeenCalledWith(expect.objectContaining({ path: 'Daily/2026-12-23.md' }));
+		// The Settings window, where the message may be, no longer hides the note.
+		expect(focus).toHaveBeenCalledTimes(1);
 	});
 
 	it('opens a new tab on a modified click, like any link in Obsidian', async () => {
