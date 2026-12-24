@@ -37,6 +37,8 @@ Security does not rest on the secret being hidden. It rests on:
 - **Per-user consent:** each user grants access through Google's own screen.
 - **`drive.file` scope:** Papersync can only see files it created, not your
   whole Drive.
+- **Account name:** Papersync asks Drive for your account's email address to show
+  it in its settings. It is kept in memory only.
 - **No Papersync server:** your tokens are sent to Google and nowhere else.
 
 ### Where your sign-in token is stored

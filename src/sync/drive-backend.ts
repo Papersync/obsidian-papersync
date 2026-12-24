@@ -1,7 +1,7 @@
 import { requestUrl } from 'obsidian';
 import { IMAGE_EXTENSIONS } from '@papersync/scan-format';
 import type { RequestUrlParam, RequestUrlResponse } from 'obsidian';
-import type { SyncBackend, ScanReference } from '@/sync/sync-backend';
+import type { EmptySource, SyncBackend, ScanReference } from '@/sync/sync-backend';
 import type { ScanFile } from '@/validation/scan-file-schema';
 import { validateScanFile } from '@/validation/scan-file-schema';
 import { HttpStatusError, createSyncError, parseRetryAfter, scanTooLargeError } from '@/errors/sync-error';
@@ -101,6 +101,8 @@ export class DriveBackend implements SyncBackend {
 	private intervalId: number | null = null;
 	private onScanDiscovered: ((refs: ScanReference[]) => Promise<void>) | null = null;
 	private onPollResult: { failed: (err: unknown) => void; succeeded: () => void } | null = null;
+	private onSourceEmpty: ((empty: EmptySource | null) => void) | null = null;
+	private account: string | null = null;
 	// False once stopped: a poll still listing then must not hand its scans over.
 	private running = false;
 	private lastSyncTimestamp: string;
@@ -172,6 +174,29 @@ export class DriveBackend implements SyncBackend {
 
 	setOnPollResult(callbacks: { failed: (err: unknown) => void; succeeded: () => void }): void {
 		this.onPollResult = callbacks;
+	}
+
+	setOnSourceEmpty(callback: (empty: EmptySource | null) => void): void {
+		this.onSourceEmpty = callback;
+	}
+
+	// The signed-in account's address, so Settings can show which one is connected.
+	// Kept in memory only, never logged. null when Google does not say: nothing else
+	// depends on it.
+	async accountEmail(): Promise<string | null> {
+		if (this.account !== null) {return this.account;}
+		try {
+			const token = await this.oauthManager.getValidAccessToken();
+			const response = await this.driveRequest({
+				url: `${this.endpoint('driveApiBase')}/about?fields=user(emailAddress)`,
+				headers: { Authorization: `Bearer ${token}` },
+			});
+			const email = (response.json as { user?: { emailAddress?: unknown } } | null)?.user?.emailAddress;
+			this.account = typeof email === 'string' && email !== '' ? email : null;
+		} catch (err) {
+			logger.warn(`Could not read the Google account name: ${errorMessage(err)}`);
+		}
+		return this.account;
 	}
 
 	start(): void {
@@ -259,6 +284,7 @@ export class DriveBackend implements SyncBackend {
 		const folderId = await this.findScansFolder(token);
 		if (!folderId) {
 			logger.warn('PaperSync scans folder not found on Drive — nothing to sync');
+			this.onSourceEmpty?.('drive_no_folder');
 			return [];
 		}
 		logger.info(`Found scans folder on Drive: ${folderId}`);
@@ -275,6 +301,10 @@ export class DriveBackend implements SyncBackend {
 		const jsonFiles = allFiles.filter((f) => f.name.endsWith('.json'));
 		const imageFiles = allFiles.filter((f) => IMAGE_EXTENSIONS.some((extension) => f.name.endsWith(extension)));
 		logger.info(`Drive returned ${allFiles.length} files (${jsonFiles.length} JSON, ${imageFiles.length} images)`);
+
+		// Nothing newer than the cursor is the normal case; only a listing of the whole
+		// folder can say that it holds no scans.
+		this.onSourceEmpty?.(jsonFiles.length === 0 && !this.lastSyncTimestamp ? 'drive_no_scans' : null);
 
 		const imageFor = (baseName: string, images: DriveFile[]): DriveFile | undefined => {
 			// Exact companion match only — a prefix match would pair base "abc" with an

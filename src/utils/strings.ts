@@ -1,3 +1,11 @@
+import type { EmptySource } from '@/sync/sync-backend';
+
+const SOURCE_EMPTY: Record<EmptySource, string> = {
+	drive_no_folder: 'No Papersync folder in this account yet. Scan a page in the app using this same account.',
+	drive_no_scans: 'No scans in this account yet. Scan a page in the app using this same account.',
+	folder_no_scans: 'No scans in this folder yet. Check that the app saves to this same folder.',
+};
+
 export const STRINGS = {
 	PLUGIN_NAME: 'Papersync',
 
@@ -15,6 +23,7 @@ export const STRINGS = {
 	NOTICE_SYNCING: (count: number) => `Papersync: syncing ${count} ${count === 1 ? 'scan' : 'scans'}…`,
 	NOTICE_SYNC_COMPLETE: (count: number) => `Papersync: synced ${count} new ${count === 1 ? 'note' : 'notes'}`,
 	NOTICE_NOTHING_NEW: 'Papersync: all synced, nothing new',
+	NOTICE_SOURCE_EMPTY: (empty: EmptySource) => `Papersync: ${SOURCE_EMPTY[empty].replace(/^N/, 'n')}`,
 	NOTICE_NOTHING_NEW_SKIPPED: (count: number) => `Papersync: nothing new. ${count} scan ${count === 1 ? "file can't" : "files can't"} be imported`,
 	NOTICE_WAITING_FOR_DOWNLOAD: (count: number) => `Papersync: ${count} ${count === 1 ? 'scan' : 'scans'} waiting for download`,
 	NOTICE_DOWNLOADING_OFFLOADED: 'Downloading offloaded files...',
@@ -45,6 +54,8 @@ export const STRINGS = {
 
 	SETTINGS_CONNECT_TITLE: 'Connect your scans',
 	SETTINGS_CONNECT_DESC: 'Pick the place the Papersync app saves to. Scans already waiting there are imported as soon as you connect.',
+	SETTINGS_SOURCE_EMPTY: (empty: EmptySource) => SOURCE_EMPTY[empty],
+	SETTINGS_GOOGLE_DRIVE: (email: string | null) => email === null ? '✓ Google Drive' : `✓ Google Drive (${email})`,
 	SETTINGS_CONNECTED: 'Connected to Google Drive',
 	// Google sent the user back with an error (Cancel, Deny, a blocked account).
 	OAUTH_SIGN_IN_ENDED: (error: string) =>

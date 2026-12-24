@@ -1,4 +1,5 @@
 import { logger } from '@/utils/logger';
+import type { EmptySource } from '@/sync/sync-backend';
 
 export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'error' | 'offline';
 
@@ -9,6 +10,7 @@ export interface SyncStateSnapshot {
 	isSyncing: boolean;
 	lastError: string | null;
 	lastSyncCompletedAt: number;
+	emptySource: EmptySource | null;
 }
 
 type SyncStateListener = (snapshot: SyncStateSnapshot) => void;
@@ -20,6 +22,7 @@ export class SyncState {
 	private _isSyncing = false;
 	private _lastError: string | null = null;
 	private _lastSyncCompletedAt = 0;
+	private _emptySource: EmptySource | null = null;
 	private listeners: SyncStateListener[] = [];
 
 	constructor(lastSyncTimestamp: string) {
@@ -34,6 +37,8 @@ export class SyncState {
 	get lastError(): string | null { return this._lastError; }
 	get lastSyncCompletedAt(): number { return this._lastSyncCompletedAt; }
 
+	get emptySource(): EmptySource | null { return this._emptySource; }
+
 	get snapshot(): SyncStateSnapshot {
 		return {
 			status: this._status,
@@ -42,6 +47,7 @@ export class SyncState {
 			isSyncing: this._isSyncing,
 			lastError: this._lastError,
 			lastSyncCompletedAt: this._lastSyncCompletedAt,
+			emptySource: this._emptySource,
 		};
 	}
 
@@ -69,6 +75,16 @@ export class SyncState {
 			logger.info(`Sync state: ${status}${pendingCount !== undefined ? ` (${pendingCount} pending)` : ''}`);
 			this.notify();
 		}
+	}
+
+	// Every discovery reports this, so listeners hear about a change only.
+	setEmptySource(empty: EmptySource | null): void {
+		if (empty === this._emptySource) {return;}
+		this._emptySource = empty;
+		logger.info(`Sync source: ${empty ?? 'has scans'}`);
+		// While an error is showing, the pass that learned this is about to clear it;
+		// repainting now would put the old error back on screen for a moment.
+		if (this._status !== 'error') {this.notify();}
 	}
 
 	// Marks the end of a completed sync cycle with wall-clock time, always

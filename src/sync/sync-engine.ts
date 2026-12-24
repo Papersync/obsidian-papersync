@@ -95,6 +95,7 @@ export class SyncEngine {
 			failed: (err) => this.handlePollFailure(err),
 			succeeded: () => this.handleEmptyPoll(),
 		});
+		backend.setOnSourceEmpty?.((empty) => this.state.setEmptySource(empty));
 		backend.setOnUnavailable?.((error) => {
 			this.sourceUnavailable = true;
 			logger.error(`Sync source unavailable: ${error.message}`);
@@ -163,7 +164,7 @@ export class SyncEngine {
 				this.permanentFailures.clear();
 				this.state.recordSyncCompleted(0);
 				if (!quiet) {
-					new Notice(STRINGS.NOTICE_NOTHING_NEW);
+					new Notice(this.nothingNewNotice());
 				}
 			}
 		} catch (err) {
@@ -406,7 +407,12 @@ export class SyncEngine {
 		}
 		return this.permanentFailures.size > 0
 			? STRINGS.NOTICE_NOTHING_NEW_SKIPPED(this.permanentFailures.size)
-			: STRINGS.NOTICE_NOTHING_NEW;
+			: this.nothingNewNotice();
+	}
+
+	private nothingNewNotice(): string {
+		const { emptySource } = this.state;
+		return emptySource ? STRINGS.NOTICE_SOURCE_EMPTY(emptySource) : STRINGS.NOTICE_NOTHING_NEW;
 	}
 
 	private failedForGood(ref: ScanReference): boolean {
