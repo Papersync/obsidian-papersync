@@ -19,8 +19,10 @@ module.exports = {
 		'!src/config.ts',
 		'!src/sync/sync-backend.ts',
 		'!src/utils/dev-tools.ts',
-		// settings.ts is the Obsidian Setting-tab renderer; covered by E2E (test/e2e/settings.e2e.ts)
-		// rather than unit tests, which would require mocking the entire Obsidian Setting API surface.
+		// The settings tab is tested in real Obsidian, not against a mock of its Setting API:
+		// settings.e2e.ts shows the rows, settings-fields.e2e.ts types, picks and presses, and
+		// template, folder-backend, stuck-scans, photo-first, empty-template, two-computers and
+		// drive-oauth-sync use the rest. npm run coverage:all counts those together with these.
 		'!src/settings.ts',
 	],
 	coverageThreshold: {

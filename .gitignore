@@ -28,4 +28,4 @@ data.json
 e2e-results
 
 # Jest coverage report
-coverage
+/coverage

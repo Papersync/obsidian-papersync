@@ -154,3 +154,78 @@ jobs:
           DISPLAY: ':99'
           OBSIDIAN_E2E_ROW: latest
           TZ: America/Los_Angeles
+
+  # Which lines the unit and the E2E tests run together, for the badge in the README. A job of
+  # its own: it runs a build with counters in it, and e2e has to test the build that ships.
+  coverage:
+    runs-on: ubuntu-24.04
+    needs: verify
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          check-latest: true
+          cache: 'npm'
+
+      - run: npm ci
+
+      # Key the cache on what it holds: the Obsidian app + installer versions the
+      # two capability rows resolve to today (e.g. 1.13.4+1.5.8_1.13.7+1.13.7).
+      # An exact hit skips the save; a new Obsidian release misses, restores the
+      # previous cache, downloads only what changed, and saves once. (A fixed key
+      # never refreshed; a per-run key re-uploaded ~1 GB on every run.)
+      - name: Resolve Obsidian versions
+        id: obsidian
+        run: |
+          VERSIONS=$(node --input-type=module -e "
+            import os from 'node:os';
+            import path from 'node:path';
+            import ObsidianLauncher from 'obsidian-launcher';
+            const launcher = new ObsidianLauncher({ cacheDir: path.join(os.tmpdir(), 'obsidian-versions') });
+            const rows = [['earliest', 'earliest'], ['latest', 'latest']];
+            const out = [];
+            for (const [app, installer] of rows) out.push((await launcher.resolveVersion(app, installer)).join('+'));
+            console.log(out.join('_'));
+          ")
+          echo "Obsidian capability rows: $VERSIONS"
+          echo "versions=$VERSIONS" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Obsidian binaries
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .obsidian-cache
+          key: obsidian-${{ runner.os }}-${{ steps.obsidian.outputs.versions }}
+          restore-keys: obsidian-${{ runner.os }}-
+
+      # The suite sets DISPLAY itself, so wdio never wraps workers in xvfb-run.
+      - name: Setup virtual display
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb herbstluftwm x11-xserver-utils
+          Xvfb :99 -screen 0 1920x1080x24 &
+          sleep 1
+          DISPLAY=:99 herbstluftwm &
+          sleep 1
+        env:
+          DISPLAY: ':99'
+
+      - name: Run the unit tests with counters
+        run: node scripts/coverage/run.mjs --unit
+
+      - name: Run the E2E tests on the production build with counters
+        run: |
+          node esbuild.config.mjs production
+          npx wdio run ./wdio.conf.mts
+        env:
+          PAPERSYNC_COVERAGE: ${{ github.workspace }}/e2e-results/coverage
+          DISPLAY: ':99'
+          OBSIDIAN_E2E_ROW: latest
+          TZ: America/Los_Angeles
+
+      - name: The badge says no more than what runs
+        run: node scripts/coverage/run.mjs --report
