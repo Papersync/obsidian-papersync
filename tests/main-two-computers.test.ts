@@ -185,6 +185,21 @@ describe('settings edited on another computer while Obsidian runs', () => {
 		expect(plugin.hasTemplateConflict).toBe(false);
 	});
 
+	it('Reset settings settles an open question about the template', async () => {
+		const { plugin, disk } = boot(from018({ backendType: 'folder', folderPath: dir }));
+		await start(plugin);
+		Object.assign(plugin, { settingsTab: { isEditingTemplate: true, showTemplateConflict: jest.fn(), update: jest.fn() } });
+		plugin.settings.templateString = 'TYPED HERE';
+		disk.file = { ...(disk.file as object), templateString: 'EDITED ELSEWHERE' };
+		await plugin.onExternalSettingsChange();
+		expect(plugin.hasTemplateConflict).toBe(true);
+
+		await plugin.replaceSettings({ ...DEFAULT_SETTINGS });
+
+		expect(plugin.hasTemplateConflict).toBe(false);
+		expect(disk.file).toMatchObject({ templateString: DEFAULT_SETTINGS.templateString });
+	});
+
 	it('first setup does not guess where scans go when another computer just said it', async () => {
 		const { plugin, disk } = boot({ settingsVersion: 5 });
 		await start(plugin);

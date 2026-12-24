@@ -419,14 +419,13 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 		// is the folder itself; resetting only backendType/setupComplete left a folder
 		// backend pointing at '' (and the settings reporting "Papersync" missing).
 		const { backendType, setupComplete, folderPath, folderType } = this.plugin.settings;
-		this.plugin.settings = {
+		await this.plugin.replaceSettings({
 			...DEFAULT_SETTINGS,
 			backendType,
 			setupComplete,
 			folderPath,
 			folderType,
-		};
-		await this.plugin.saveSettings();
+		});
 		// startSync re-runs the first-setup choice of where scans go (saveTo is '').
 		await this.plugin.startSync();
 		new Notice('Settings reset (account kept)');
@@ -436,8 +435,7 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 	private async fullReset(): Promise<void> {
 		this.plugin.stopSync();
 		await this.plugin.oauthManager?.disconnect();
-		this.plugin.settings = { ...DEFAULT_SETTINGS };
-		await this.plugin.saveSettings();
+		await this.plugin.replaceSettings({ ...DEFAULT_SETTINGS });
 		new Notice('Settings cleared. Reconnect your account to continue');
 		this.refresh();
 	}

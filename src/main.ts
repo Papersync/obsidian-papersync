@@ -208,6 +208,14 @@ export default class PaperSyncPlugin extends Plugin {
 		return this.store.templateConflict;
 	}
 
+	// Reset: the new settings replace everything, an open question about the template
+	// included.
+	async replaceSettings(settings: PluginSettings): Promise<void> {
+		this.store.resolveTemplate(this.settings, 'mine');
+		this.settings = settings;
+		await this.saveSettings();
+	}
+
 	async resolveTemplateConflict(keep: 'mine' | 'other'): Promise<void> {
 		this.store.resolveTemplate(this.settings, keep);
 		await this.saveSettings();
