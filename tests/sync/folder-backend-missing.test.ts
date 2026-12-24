@@ -272,6 +272,7 @@ describe('FolderBackend — iCloud eviction placeholders', () => {
 			id: 'scan1',
 			jsonPath: path.join(tmp, 'scan1.json'),
 			imagePath: path.join(tmp, 'scan1.jpg'),
+			offloaded: true,
 		});
 	});
 

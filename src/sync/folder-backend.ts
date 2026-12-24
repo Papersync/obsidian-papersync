@@ -1,7 +1,7 @@
 import { imageFileNameFor } from '@papersync/scan-format';
 import * as fs from 'fs';
 import * as path from 'path';
-import type { EmptySource, SyncBackend, ScanReference } from '@/sync/sync-backend';
+import type { EmptySource, ScanListing, SyncBackend, ScanReference } from '@/sync/sync-backend';
 import type { ScanFile } from '@/validation/scan-file-schema';
 import { validateScanFile } from '@/validation/scan-file-schema';
 import { createSyncError, scanTooLargeError } from '@/errors/sync-error';
@@ -115,10 +115,12 @@ export class FolderBackend implements SyncBackend {
 	// that merely broke on a present folder re-arms quietly: no completed sync, no
 	// data.json write every 5 s if it keeps breaking.
 	private lost = false;
-	private onScanDiscovered: ((refs: ScanReference[]) => Promise<void>) | null = null;
+	private onScanDiscovered: ((refs: ScanListing) => Promise<void>) | null = null;
 	// False once stopped: a pass still reading then must not hand its scans over.
 	private running = false;
 	private onUnavailable: ((error: SyncError) => void) | null = null;
+	private importedScans: () => ReadonlySet<string> = () => new Set();
+	private onPollResult: { succeeded: (listing: ScanListing) => void } | null = null;
 	private onSourceEmpty: ((empty: EmptySource | null) => void) | null = null;
 
 	// checkIntervalMs is injectable so tests can exercise the monitor without a 5 s wait.
@@ -126,12 +128,20 @@ export class FolderBackend implements SyncBackend {
 		this.folderPath = folderPath;
 	}
 
-	setOnScanDiscovered(callback: (refs: ScanReference[]) => Promise<void>): void {
+	setOnScanDiscovered(callback: (refs: ScanListing) => Promise<void>): void {
 		this.onScanDiscovered = callback;
 	}
 
 	setOnUnavailable(callback: (error: SyncError) => void): void {
 		this.onUnavailable = callback;
+	}
+
+	setImportedScans(read: () => ReadonlySet<string>): void {
+		this.importedScans = read;
+	}
+
+	setOnPollResult(callbacks: { succeeded: (listing: ScanListing) => void }): void {
+		this.onPollResult = callbacks;
 	}
 
 	setOnSourceEmpty(callback: (empty: EmptySource | null) => void): void {
@@ -261,6 +271,8 @@ export class FolderBackend implements SyncBackend {
 			if (refs.length > 0 || this.recovering) {
 				this.recovering = false;
 				await this.onScanDiscovered?.(refs);
+			} else {
+				this.onPollResult?.succeeded(refs);
 			}
 		} catch (err) {
 			logger.warn(`Folder discovery failed: ${errorMessage(err)}`);
@@ -272,10 +284,9 @@ export class FolderBackend implements SyncBackend {
 		}
 	}
 
-	async discoverUnsynced(): Promise<ScanReference[]> {
-		let entries: string[];
+	private async listFolder(): Promise<string[]> {
 		try {
-			entries = await fs.promises.readdir(this.folderPath);
+			return await fs.promises.readdir(this.folderPath);
 		} catch (err) {
 			if (isENOENT(err)) {
 				// Whoever asked (Sync now, or a background pass) reports the error. The
@@ -287,6 +298,10 @@ export class FolderBackend implements SyncBackend {
 			}
 			throw folderAccessError(err, this.folderPath);
 		}
+	}
+
+	async discoverUnsynced(): Promise<ScanListing> {
+		const entries = await this.listFolder();
 		const presentSet = new Set(entries);
 		// Evicted iCloud files are listed only as `.name.icloud` placeholders;
 		// fold them back to their real names so offloaded scans stay discoverable.
@@ -296,11 +311,15 @@ export class FolderBackend implements SyncBackend {
 		// each file on exFAT and network drives.
 		const jsonFiles = availableFileNames.filter((e) => e.endsWith('.json') && !e.startsWith('.'));
 		this.onSourceEmpty?.(jsonFiles.length === 0 ? 'folder_no_scans' : null);
+		const imported = this.importedScans();
 		const refs: ScanReference[] = [];
 
 		for (const jsonFile of jsonFiles) {
 			const jsonPath = path.join(this.folderPath, jsonFile);
 			const baseName = jsonFile.replace(/\.json$/, '');
+			// Every new scan used to open every old one again, and on a Mac that had
+			// moved them to iCloud, download each of them.
+			if (imported.has(baseName)) {continue;}
 
 			try {
 				// Trust the JSON's imageFileName field first (the app writes `.jpg`
@@ -309,6 +328,7 @@ export class FolderBackend implements SyncBackend {
 				// evicted JSON can't be read yet — its synced flag is unknowable
 				// until fetchScan triggers the download, so discover it anyway.
 				let imageFileName = '';
+				let offloaded = false;
 				const stat = presentSet.has(jsonFile) ? await fs.promises.lstat(jsonPath) : null;
 				if (stat?.isSymbolicLink()) {
 					logger.warn(`${jsonFile} is a link; links are not followed`);
@@ -318,7 +338,7 @@ export class FolderBackend implements SyncBackend {
 					// Discovered unread, so fetchScan reports it instead of every pass
 					// loading it.
 					logger.warn(`${jsonFile} is over the scan size limit`);
-				} else if (stat) {
+				} else if (stat && !(stat.isFile() && isDataless(stat))) {
 					const content = await fs.promises.readFile(jsonPath, 'utf-8');
 					const parsed = peekScanJson(content, jsonFile);
 
@@ -327,6 +347,7 @@ export class FolderBackend implements SyncBackend {
 					}
 					imageFileName = typeof parsed.imageFileName === 'string' ? parsed.imageFileName : '';
 				} else {
+					offloaded = true;
 					logger.info(`${jsonFile} is offloaded — discovering it for download`);
 				}
 
@@ -335,8 +356,7 @@ export class FolderBackend implements SyncBackend {
 					availableFileNames,
 				});
 
-				// JSON owns the text. Keep orphaned scans discoverable; the engine
-				// gives new uploads time to finish before importing without a photo.
+				// Listed without a photo too: the engine waits for it.
 				const imagePath = candidate ? path.join(this.folderPath, candidate) : '';
 
 				refs.push({
@@ -345,9 +365,15 @@ export class FolderBackend implements SyncBackend {
 					imagePath,
 					// Unknown for an offloaded JSON, which has not been read yet.
 					revision: stat ? `${stat.mtimeMs}:${stat.size}` : undefined,
+					offloaded,
 				});
-			} catch {
-				logger.warn(`Failed to read ${jsonFile} — may be offloaded`);
+			} catch (err) {
+				// Deleted since the listing: nothing to import.
+				if (isENOENT(err)) {continue;}
+				// Listed all the same, so importing it says what is wrong with it. Left out
+				// here, it would never be mentioned and Sync now would say "all synced".
+				logger.warn(`Could not read ${jsonFile}: ${errorMessage(err)}`);
+				refs.push({ id: baseName, jsonPath, imagePath: '' });
 			}
 		}
 

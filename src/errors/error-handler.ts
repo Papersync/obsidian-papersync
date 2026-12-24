@@ -11,6 +11,10 @@ const BACKOFF_MS = [1000, 3000] as const;
 // the scan stays unsynced and the next sync picks it up.
 const MAX_RETRY_AFTER_MS = 60_000;
 
+// These were already waited for, and another attempt right away would wait as long
+// again. The next pass tries them.
+const WAITED_ALREADY = new Set<SyncErrorType>(['icloud_offloaded']);
+
 const USER_MESSAGES: Record<SyncErrorType, string> = {
 	network_timeout: 'Network timeout, retrying shortly',
 	rate_limit: 'Rate limited, backing off',
@@ -54,7 +58,9 @@ export class ErrorHandler {
 	async handleWithRetry<T>(
 		scanId: string,
 		operation: () => Promise<T>,
-		onGiveUp?: (error: SyncError) => void
+		onGiveUp?: (error: SyncError) => void,
+		// Already told: the same failure again is not worth another notice.
+		isKnown?: (error: SyncError) => boolean
 	): Promise<T | null> {
 		const retryCount = this.retryCountMap.get(scanId) ?? 0;
 
@@ -65,7 +71,7 @@ export class ErrorHandler {
 		} catch (err) {
 			const syncError = this.classify(err);
 
-			const waitable = (syncError.retryAfterMs ?? 0) <= MAX_RETRY_AFTER_MS;
+			const waitable = (syncError.retryAfterMs ?? 0) <= MAX_RETRY_AFTER_MS && !WAITED_ALREADY.has(syncError.type);
 			if (syncError.retriable && waitable && retryCount < MAX_RETRIES) {
 				this.retryCountMap.set(scanId, retryCount + 1);
 				const defaultDelay = BACKOFF_MS[Math.min(retryCount, BACKOFF_MS.length - 1)]!;
@@ -73,10 +79,14 @@ export class ErrorHandler {
 				const source = syncError.retryAfterMs ? 'header' : 'default';
 				logger.warn(`Retry ${retryCount + 1}/${MAX_RETRIES} for ${scanId} after ${delay}ms (source=${source}): ${syncError.message}`);
 				await sleep(delay);
-				return this.handleWithRetry(scanId, operation, onGiveUp);
+				return this.handleWithRetry(scanId, operation, onGiveUp, isKnown);
 			}
 
-			this.surface(syncError, scanId);
+			if (isKnown?.(syncError)) {
+				logger.warn(`Still failing, ${scanId}: ${syncError.message}`);
+			} else {
+				this.surface(syncError, scanId);
+			}
 			onGiveUp?.(syncError);
 			this.retryCountMap.delete(scanId);
 			return null;

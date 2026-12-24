@@ -37,6 +37,7 @@ function makeApp(): {
 	metadataCache: { getFileCache: () => null };
 	fileManager: { processFrontMatter: () => Promise<void> };
 	vault: {
+		getMarkdownFiles: () => [],
 		getAbstractFileByPath: () => null;
 		create: () => Promise<{ path: string }>;
 		createBinary: () => Promise<void>;
@@ -48,6 +49,7 @@ function makeApp(): {
 		metadataCache: { getFileCache: () => null },
 		fileManager: { processFrontMatter: async () => undefined },
 		vault: {
+			getMarkdownFiles: () => [],
 			getAbstractFileByPath: () => null,
 			create: () => Promise.resolve({ path: 'P/note.md' }),
 			createBinary: () => Promise.resolve(),
@@ -453,7 +455,7 @@ describe('SyncEngine.processBatch', () => {
 		expect(backend.markSynced).toHaveBeenCalledTimes(12);
 	});
 
-	it('imports older image-less refs as text when images are enabled', async () => {
+	it('imports a scan that names no photo as text when images are enabled', async () => {
 		jest.useFakeTimers();
 		const refs = [
 			{ id: 'with', jsonPath: 'j1', imagePath: 'i1' },
@@ -461,7 +463,7 @@ describe('SyncEngine.processBatch', () => {
 		];
 		const backend = makeBackend();
 		backend.discoverUnsynced = jest.fn().mockResolvedValue(refs);
-		backend.fetchScan = jest.fn().mockResolvedValue(validScan);
+		backend.fetchScan = jest.fn().mockResolvedValue({ ...validScan, imageFileName: '' });
 		backend.fetchImage = jest
 			.fn()
 			.mockImplementation(async (ref) => (ref.imagePath ? new ArrayBuffer(4) : null));
@@ -469,7 +471,6 @@ describe('SyncEngine.processBatch', () => {
 
 		const state = new SyncState('');
 		const eh = new ErrorHandler(state);
-		// downloadImages ON → an image-less ref cannot produce an embed, so it is dropped.
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any
 		const engine = new SyncEngine(
 			backend,
@@ -487,10 +488,7 @@ describe('SyncEngine.processBatch', () => {
 		jest.useRealTimers();
 
 		expect(backend.markSynced).toHaveBeenCalledTimes(2);
-		expect(backend.markSynced).toHaveBeenCalledWith(
-			expect.objectContaining({ id: 'with' }),
-			expect.anything()
-		);
+		expect(backend.markSynced).toHaveBeenCalledWith(expect.objectContaining({ id: 'with' }));
 	});
 
 	it('keeps image-less refs when downloadImages is off (#11)', async () => {
@@ -703,19 +701,19 @@ describe('SyncEngine.processBatch', () => {
 		expect(state.isSyncing).toBe(false);
 	});
 
-	describe('missing companion grace per backend', () => {
+	describe('the wait of a scan that names no photo, per backend', () => {
 		const NOW = new Date('2026-10-17T12:00:00Z').getTime();
 		const imagesOn = { ...noteConfig, downloadImages: true };
-		function pendingEngine(createdTime: string | undefined, companionGraceMs?: number, override?: () => unknown) {
-			const backend = makeBackend() as ReturnType<typeof makeBackend> & { companionGraceMs?: number };
-			if (companionGraceMs !== undefined) {
-				backend.companionGraceMs = companionGraceMs;
+		function pendingEngine(createdTime: string | undefined, photoWindowMs?: number, override?: () => unknown) {
+			const backend = makeBackend() as ReturnType<typeof makeBackend> & { photoWindowMs?: number };
+			if (photoWindowMs !== undefined) {
+				backend.photoWindowMs = photoWindowMs;
 			}
 			const ref = { id: 'json-first', jsonPath: 'j', imagePath: '', createdTime };
 			backend.discoverUnsynced = jest.fn().mockResolvedValue([ref]);
 			backend.fetchScan = jest.fn().mockResolvedValue({
 				version: 1, createdAt: '2026-10-17T12:00:00Z', markdown: '# t', confidence: 90,
-				provider: 'p', model: 'm', imageFileName: 'json-first.jpg',
+				provider: 'p', model: 'm', imageFileName: '',
 			});
 			backend.fetchImage = jest.fn().mockResolvedValue(null);
 			backend.markSynced = jest.fn().mockResolvedValue(undefined);

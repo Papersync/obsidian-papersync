@@ -132,9 +132,9 @@ describe('Drive OAuth + sync against fake Google', function () {
 	// starts NO sync — then the seam is re-injected and sync restarted under it.
 	// Without the parking, the auto-started poll would race off toward real Google
 	// (egress, plus a real invalid_grant that would clear the seeded token).
-	async function reloadPlugin(): Promise<void> {
+	async function reloadPlugin(seams: Record<string, unknown> = {}): Promise<void> {
 		await switchToMainWindow();
-		await browser.execute(async (overrides: Record<string, string>) => {
+		await browser.execute(async (overrides: Record<string, string>, extra: Record<string, unknown>) => {
 			const appPlugins = (window as unknown as { app: { plugins: {
 				plugins: Record<string, unknown>;
 				disablePlugin: (id: string) => Promise<void>;
@@ -164,11 +164,10 @@ describe('Drive OAuth + sync against fake Google', function () {
 				window.clearTimeout(plugin.firstRunTimeout);
 				plugin.firstRunTimeout = null;
 			}
-			plugin.settings.endpointOverrides = overrides;
-			plugin.settings.setupComplete = true;
+			Object.assign(plugin.settings, extra, { endpointOverrides: overrides, setupComplete: true });
 			await plugin.saveSettings();
 			await plugin.startSync();
-		}, fake.endpointOverrides);
+		}, fake.endpointOverrides, seams);
 		await waitForPlugin();
 	}
 
@@ -773,10 +772,8 @@ describe('Drive OAuth + sync against fake Google', function () {
 		);
 		expect(await readNotes(TARGET_FOLDER)).toContain('# Newer than the bad scan');
 
-		// The cursor moved past the bad scan.
-		await browser.waitUntil(async () => String((await savedSettings()).lastSyncTimestamp) >= t2, {
-			timeout: 10000, interval: 250, timeoutMsg: 'The cursor stayed behind the bad scan',
-		});
+		// What is saved stays behind the bad scan, so a restart finds it again.
+		expect(String((await savedSettings()).lastSyncTimestamp) < t1).toBe(true);
 
 		// Two more syncs, each waiting until it re-read the good scan's JSON
 		// (listed again until the saved cursor reaches the next poll).
@@ -791,6 +788,17 @@ describe('Drive OAuth + sync against fake Google', function () {
 
 		expect(fake.downloadsOf(bad.jsonId)).toHaveLength(1);
 		expect(await noticesContaining(`"drive-future-${stamp}.json" yet: a newer Papersync app made it`)).toBe(1);
+
+		// Updating the plugin is a reload with a version that can read it. Here the file
+		// becomes readable instead, at the same place in Drive.
+		fake.replaceContent(bad.jsonId, JSON.stringify(scanBody(`drive-future-${stamp}`, '# Future format')));
+		const goodDownloads = fake.downloadsOf(good.jsonId).length;
+		await reloadPlugin();
+		await browser.waitUntil(async () => (await readNotes(TARGET_FOLDER)).includes('# Future format'), {
+			timeout: 15000, interval: 250, timeoutMsg: 'The skipped scan never imported after the update',
+		});
+		// Nothing that a note already has was downloaded for it.
+		expect(fake.downloadsOf(good.jsonId)).toHaveLength(goodDownloads);
 	});
 
 	it('names the connected account, and says when it holds no Papersync folder', async function () {

@@ -1,4 +1,5 @@
 import { getFrontMatterInfo, parseYaml } from 'obsidian';
+import type { App } from 'obsidian';
 
 // What the plugin knows about a scan in a note is written in that note, in its
 // properties, and nowhere else. So it travels with the vault to every computer, moves
@@ -39,4 +40,17 @@ export function addScan(frontmatter: Record<string, unknown>, scanId: string): v
 	if (!current.map(String).includes(scanId)) {
 		frontmatter[SCANS_PROPERTY] = [...current, scanId];
 	}
+}
+
+// Every scan that some note in the vault lists. Read from Obsidian's metadata cache,
+// so no note is opened for it. It only ever answers "this one is in": a scan that is
+// not listed (its note was deleted, the property was edited, an old version imported
+// it, or Obsidian has not read that note yet) is unknown, and its own file decides.
+export function importedScans(app: App): Set<string> {
+	const scans = new Set<string>();
+	for (const file of app.vault.getMarkdownFiles()) {
+		const value: unknown = app.metadataCache.getFileCache(file)?.frontmatter?.[SCANS_PROPERTY];
+		for (const id of listedIds(value)) {scans.add(id);}
+	}
+	return scans;
 }

@@ -1,4 +1,5 @@
 import type { EmptySource } from '@/sync/sync-backend';
+import type { StuckReason, StuckScan } from '@/sync/stuck-scans';
 
 const SOURCE_EMPTY: Record<EmptySource, string> = {
 	drive_no_folder: 'No Papersync folder in this account yet. Scan a page in the app using this same account.',
@@ -6,11 +7,34 @@ const SOURCE_EMPTY: Record<EmptySource, string> = {
 	folder_no_scans: 'No scans in this folder yet. Check that the app saves to this same folder.',
 };
 
+const STUCK_REASONS: Record<StuckReason, string> = {
+	schema_mismatch: 'the file is damaged',
+	scan_newer_version: 'made by a newer Papersync app, update this plugin to import it',
+	scan_too_large: 'the file is too large',
+	folder_access: "the file can't be opened",
+	vault_write_failed: "the note couldn't be written",
+	drive_error: 'Google Drive returned an error',
+	permission_denied: 'Google Drive refused access to the file',
+};
+// Enough to act on; a folder full of broken files must not fill the settings.
+const MAX_SHOWN = 5;
+
+function upToFive(lines: string[]): string[] {
+	return lines.length > MAX_SHOWN ? [...lines.slice(0, MAX_SHOWN), `and ${lines.length - MAX_SHOWN} more`] : lines;
+}
+
+function waitingForPhoto(count: number): string {
+	return count === 1 ? '1 scan is waiting for its photo' : `${count} scans are waiting for their photos`;
+}
+
 export const STRINGS = {
 	PLUGIN_NAME: 'Papersync',
 
 	STATUS_SYNCED: 'Papersync: synced',
 	STATUS_PENDING: (count: number) => `Papersync: ${count} pending`,
+	STATUS_WAITING: (count: number) => `Papersync: ${count} waiting for download`,
+	STATUS_WAITING_FOR_PHOTO: (count: number) => `Papersync: ${count} waiting for ${count === 1 ? 'a photo' : 'photos'}`,
+	STATUS_STUCK: (count: number) => `Papersync: ${count} ${count === 1 ? 'scan' : 'scans'} not imported`,
 	STATUS_ERROR: 'Papersync: error',
 	STATUS_OFFLINE: 'Papersync: offline',
 
@@ -32,12 +56,13 @@ export const STRINGS = {
 	NOTICE_SETTINGS_KEPT: (path: string) => `Papersync's settings file could not be read, so it was replaced. The old one is kept as ${path}`,
 	NOTICE_NOTHING_NEW: 'Papersync: all synced, nothing new',
 	NOTICE_SOURCE_EMPTY: (empty: EmptySource) => `Papersync: ${SOURCE_EMPTY[empty].replace(/^N/, 'n')}`,
-	NOTICE_NOTHING_NEW_SKIPPED: (count: number) => `Papersync: nothing new. ${count} scan ${count === 1 ? "file can't" : "files can't"} be imported`,
+	NOTICE_NOTHING_NEW_SKIPPED: (count: number) => `Papersync: nothing new. ${count} scan ${count === 1 ? "file can't" : "files can't"} be imported. See the Papersync settings`,
 	NOTICE_WAITING_FOR_DOWNLOAD: (count: number) => `Papersync: ${count} ${count === 1 ? 'scan' : 'scans'} waiting for download`,
+	NOTICE_WAITING_FOR_PHOTO: (count: number) => `Papersync: ${waitingForPhoto(count)}`,
 	NOTICE_DOWNLOADING_OFFLOADED: 'Downloading offloaded files...',
 	NOTICE_TOKEN_EXPIRED: 'Your scans are safe. Reconnect Google Drive in settings to resume syncing.',
-	NOTICE_SCAN_UNREADABLE: "Papersync skipped a scan file it can't read. It won't retry it unless the file changes.",
-	NOTICE_SCAN_UNREADABLE_NAMED: (fileName: string) => `Papersync skipped "${fileName}": the file can't be read. It won't retry it unless the file changes.`,
+	NOTICE_SCAN_UNREADABLE: "Papersync skipped a scan file it can't read. You can retry it in the Papersync settings.",
+	NOTICE_SCAN_UNREADABLE_NAMED: (fileName: string) => `Papersync skipped "${fileName}": the file can't be read. You can retry it in the Papersync settings.`,
 	NOTICE_SCAN_NEWER_VERSION: "A newer Papersync app made a scan this plugin can't read yet. Update the plugin to import it.",
 	NOTICE_SCAN_NEWER_VERSION_NAMED: (fileName: string) => `Can't import "${fileName}" yet: a newer Papersync app made it. Update the plugin to import it.`,
 	NOTICE_OBSIDIAN_VERSION: 'Papersync requires Obsidian v1.13.4 or later',
@@ -62,6 +87,10 @@ export const STRINGS = {
 
 	SETTINGS_CONNECT_TITLE: 'Connect your scans',
 	SETTINGS_CONNECT_DESC: 'Pick the place the Papersync app saves to. Scans already waiting there are imported as soon as you connect.',
+	SETTINGS_STUCK_TITLE: (count: number) => `${count} ${count === 1 ? 'scan' : 'scans'} could not be imported`,
+	SETTINGS_STUCK_LINES: (stuck: StuckScan[]): string[] => upToFive(stuck.map(({ fileName, reason }) => `${fileName}: ${STUCK_REASONS[reason]}`)),
+	SETTINGS_PHOTO_TITLE: waitingForPhoto,
+	SETTINGS_WAITING: (count: number) => `${count} ${count === 1 ? 'scan' : 'scans'} waiting for download`,
 	SETTINGS_SOURCE_EMPTY: (empty: EmptySource) => SOURCE_EMPTY[empty],
 	SETTINGS_GOOGLE_DRIVE: (email: string | null) => email === null ? '✓ Google Drive' : `✓ Google Drive (${email})`,
 	SETTINGS_NEW_COMPUTER_TITLE: 'Connect this computer',

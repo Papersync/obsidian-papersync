@@ -163,10 +163,13 @@ describe('FolderBackend.discoverUnsynced', () => {
 		await expect(backend.fetchScan(refs.find((r) => r.id === 'damaged')!)).rejects.toMatchObject({ type: 'schema_mismatch' });
 	});
 
-	it('leaves out a scan whose content cannot be read right now (offloaded, offline)', async () => {
+	it('lists a scan whose content cannot be read right now, so it is not passed over in silence', async () => {
 		writeScanJson(tmp, 'offloaded', { ...baseScan, imageFileName: 'offloaded.jpg' });
 		const spy = jest.spyOn(fs.promises, 'readFile').mockRejectedValue(Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }));
 		try {
+			expect(await backend.discoverUnsynced()).toEqual([{ id: 'offloaded', jsonPath: path.join(tmp, 'offloaded.json'), imagePath: '' }]);
+			// Deleted between the listing and the read: that one is simply gone.
+			spy.mockRejectedValue(Object.assign(new Error('gone'), { code: 'ENOENT' }));
 			expect(await backend.discoverUnsynced()).toEqual([]);
 		} finally {
 			spy.mockRestore();

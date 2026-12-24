@@ -23,8 +23,12 @@ const scan = (id: string, synced = false): ScanFile =>
 		...(synced ? { synced: true } : {}),
 	}) as ScanFile;
 
+let storage: Record<string, unknown> = {};
 const app = {
+	loadLocalStorage: (key: string) => storage[key] ?? null,
+	saveLocalStorage: (key: string, value: unknown) => { storage[key] = value; },
 	vault: {
+		getMarkdownFiles: () => [],
 		getAbstractFileByPath: () => null,
 		create: (path: string) => Promise.resolve({ path }),
 		createBinary: () => Promise.resolve(),
@@ -81,6 +85,7 @@ describe('syncing notice counts only scans that will do work', () => {
 		jest.useFakeTimers();
 		jest.setSystemTime(T0 + 10_000);
 		notices = [];
+		storage = {};
 		jest.spyOn(obsidian, 'Notice').mockImplementation(function (msg: string | DocumentFragment) {
 			notices.push(typeof msg === 'string' ? msg : (msg.textContent ?? ''));
 		} as never);
@@ -148,7 +153,7 @@ describe('syncing notice counts only scans that will do work', () => {
 		await engine.forceSyncNow({ quiet: true });
 		notices = [];
 		await engine.forceSyncNow();
-		expect(notices).toEqual([STRINGS.NOTICE_WAITING_FOR_DOWNLOAD(1)]);
+		expect(notices).toEqual([STRINGS.NOTICE_WAITING_FOR_PHOTO(1)]);
 		engine.stop();
 	});
 
@@ -171,7 +176,7 @@ describe('syncing notice counts only scans that will do work', () => {
 		refs.splice(1);
 		const { engine } = engineFor(backend);
 		await engine.forceSyncNow();
-		expect(notices).toEqual([STRINGS.NOTICE_SYNCING(1), STRINGS.NOTICE_WAITING_FOR_DOWNLOAD(1)]);
+		expect(notices).toEqual([STRINGS.NOTICE_SYNCING(1), STRINGS.NOTICE_WAITING_FOR_PHOTO(1)]);
 		engine.stop();
 	});
 
@@ -199,6 +204,17 @@ describe('syncing notice counts only scans that will do work', () => {
 		await engine.forceSyncNow();
 		expect(notices).toEqual([STRINGS.NOTICE_SYNCING(1), STRINGS.NOTICE_NOTHING_NEW]);
 		expect(backend.markSynced).toHaveBeenCalledTimes(1);
+		engine.stop();
+	});
+
+	it('says nothing about scans another computer already imported', async () => {
+		const { backend, syncedIds, refs } = makeDrive();
+		refs.splice(0, 1);
+		refs.push({ id: 'fresh', jsonPath: 'jf', imagePath: 'if', createdTime: new Date(T0 + 5000).toISOString() });
+		syncedIds.add('newer').add('fresh');
+		const { engine } = engineFor(backend);
+		await engine.forceSyncNow({ quiet: true });
+		expect(notices).toEqual([]);
 		engine.stop();
 	});
 });

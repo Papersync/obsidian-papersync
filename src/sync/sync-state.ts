@@ -1,5 +1,6 @@
 import { logger } from '@/utils/logger';
 import type { EmptySource } from '@/sync/sync-backend';
+import type { StuckScan } from '@/sync/stuck-scans';
 
 export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'error' | 'offline';
 
@@ -11,6 +12,11 @@ export interface SyncStateSnapshot {
 	lastError: string | null;
 	lastSyncCompletedAt: number;
 	emptySource: EmptySource | null;
+	stuck: StuckScan[];
+	/** Scans whose photo is late, by id. */
+	latePhotos: string[];
+	/** All that wait for their photo, late or not. They count as pending too. */
+	waitingForPhoto: number;
 }
 
 type SyncStateListener = (snapshot: SyncStateSnapshot) => void;
@@ -23,6 +29,9 @@ export class SyncState {
 	private _lastError: string | null = null;
 	private _lastSyncCompletedAt = 0;
 	private _emptySource: EmptySource | null = null;
+	private _stuck: StuckScan[] = [];
+	private _latePhotos: string[] = [];
+	private _waitingForPhoto = 0;
 	private listeners: SyncStateListener[] = [];
 
 	constructor(lastSyncTimestamp: string) {
@@ -48,6 +57,9 @@ export class SyncState {
 			lastError: this._lastError,
 			lastSyncCompletedAt: this._lastSyncCompletedAt,
 			emptySource: this._emptySource,
+			stuck: this._stuck,
+			latePhotos: this._latePhotos,
+			waitingForPhoto: this._waitingForPhoto,
 		};
 	}
 
@@ -75,6 +87,16 @@ export class SyncState {
 			logger.info(`Sync state: ${status}${pendingCount !== undefined ? ` (${pendingCount} pending)` : ''}`);
 			this.notify();
 		}
+	}
+
+	// The scans that did not import: failed, or without their photo. Listeners hear about
+	// a change only.
+	setOpen(stuck: StuckScan[], latePhotos: string[], waitingForPhoto: number): void {
+		if (JSON.stringify([stuck, latePhotos, waitingForPhoto]) === JSON.stringify([this._stuck, this._latePhotos, this._waitingForPhoto])) {return;}
+		this._stuck = stuck;
+		this._latePhotos = latePhotos;
+		this._waitingForPhoto = waitingForPhoto;
+		this.notify();
 	}
 
 	// Every discovery reports this, so listeners hear about a change only.

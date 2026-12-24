@@ -45,6 +45,14 @@ describe('FolderBackend.start watcher', () => {
 		fs.rmSync(tmp, { recursive: true, force: true });
 	});
 
+	it('tells that there was nothing new', async () => {
+		const succeeded = jest.fn();
+		backend.setOnPollResult({ succeeded });
+		backend.start();
+		await new Promise((r) => setTimeout(r, 700));
+		expect(succeeded).toHaveBeenCalledTimes(1);
+	}, 15000);
+
 	it('fires the discovery callback when a new JSON file lands', async () => {
 		const seen: string[] = [];
 		backend.setOnScanDiscovered((refs) => {

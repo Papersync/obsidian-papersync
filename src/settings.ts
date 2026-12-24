@@ -98,6 +98,15 @@ export interface PluginSettings {
 	companionGraceOverrideMs?: number;
 }
 
+interface OpenScansRow {
+	count(): number;
+	title(count: number): string;
+	lines(): string[];
+	ui: { setting: Setting; button: HTMLButtonElement } | null;
+	/** Whether it was last painted visible (null = not painted since Settings was hidden). */
+	shown: boolean | null;
+}
+
 const DEFAULT_TEMPLATE = `{{ps_separator}}
 
 ## {{ps_scan_time}}
@@ -195,6 +204,16 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 	private shownLoss: string | null = null;
 	private previewComponent: Component | null = null;
 	private previewDebounce: number | null = null;
+	// The row for scans that did not import.
+	private readonly openScans: OpenScansRow[] = [
+		{
+			count: () => this.plugin.syncState.snapshot.stuck.length,
+			title: STRINGS.SETTINGS_STUCK_TITLE,
+			lines: () => STRINGS.SETTINGS_STUCK_LINES(this.plugin.syncState.snapshot.stuck),
+			ui: null,
+			shown: null,
+		},
+	];
 	private editingTemplate = false;
 	private updateWhenLeft = false;
 	// Text was typed that is not finished yet.
@@ -274,6 +293,7 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 	}
 
 	updateSyncState(): void {
+		this.openScans.forEach((row) => this.paintOpenScans(row));
 		// The folder went missing (a sync or the backend reported it) or came back
 		// while the tab is open: swap the picker (with its missing-folder warning)
 		// and the connected row. The swap is a visibility change only
@@ -291,15 +311,21 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 		if (!this.syncButton || !this.syncDesc) {
 			return;
 		}
-		const { status, pendingCount, emptySource } = this.plugin.syncState.snapshot;
+		const { status, pendingCount, emptySource, stuck, latePhotos, waitingForPhoto } = this.plugin.syncState.snapshot;
 		const isBusy = status === 'syncing';
 
 		this.setSyncBusy(isBusy);
 
 		const lastSyncAt = this.plugin.settings.lastSyncAt;
-		const syncedText = lastSyncAt
-			? `Synced. Last sync ${new Date(lastSyncAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
-			: 'Synced';
+		const lastSync = lastSyncAt
+			? `Last sync ${new Date(lastSyncAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
+			: '';
+		// Not "Synced" above a list of scans that did not import, nor the same count twice.
+		const downloads = pendingCount - waitingForPhoto;
+		const state = downloads > 0
+			? STRINGS.SETTINGS_WAITING(downloads)
+			: stuck.length + latePhotos.length > 0 ? '' : waitingForPhoto > 0 ? STRINGS.SETTINGS_PHOTO_TITLE(waitingForPhoto) : 'Synced';
+		const syncedText = [state, lastSync].filter((t) => t !== '').join('. ');
 		const statusText = isBusy
 			? `Syncing (${pendingCount} pending)...`
 			: status === 'error'
@@ -310,6 +336,49 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 						? (emptySource ? STRINGS.SETTINGS_SOURCE_EMPTY(emptySource) : syncedText)
 						: 'Not connected';
 		this.syncDesc.textContent = statusText;
+	}
+
+	// A list of scans that did not import, while its row is rendered. The row comes and
+	// goes with the first and the last of them, which is a visibility change only.
+	private paintOpenScans(row: OpenScansRow): void {
+		if (!row.ui) {
+			return;
+		}
+		const { setting, button } = row.ui;
+		setting.setName(row.title(row.count()));
+		setting.descEl.empty();
+		for (const line of row.lines()) {
+			setting.descEl.createDiv({ text: line });
+		}
+		button.disabled = this.plugin.syncState.snapshot.status === 'syncing' || !this.plugin.syncEngine;
+		const shown = row.count() > 0;
+		if (row.shown !== null && row.shown !== shown) {
+			row.shown = shown;
+			this.refreshDomState();
+		}
+	}
+
+	private openScansDefinition(row: OpenScansRow, name: string, aliases: string[], buttonText: string, act: () => Promise<void> | undefined) {
+		return {
+			name,
+			aliases,
+			visible: () => {
+				row.shown = row.count() > 0;
+				return this.isConnected() && row.shown;
+			},
+			render: (setting: Setting) => {
+				setting.setClass('papersync-warning-row');
+				setting.setClass('papersync-open-scans');
+				setting.addButton((button) => {
+					button.setButtonText(buttonText).onClick(asyncHandler(async () => { await act(); }));
+					row.ui = { setting, button: button.buttonEl };
+				});
+				this.paintOpenScans(row);
+				return () => {
+					row.ui = null;
+				};
+			},
+		};
 	}
 
 	private setSyncBusy(busy: boolean): void {
@@ -462,6 +531,7 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 		this.syncButton = null;
 		this.syncDesc = null;
 		this.shownLoss = null;
+		for (const row of this.openScans) {row.shown = null;}
 		this.teardownPreview();
 		// Settings closed: whatever is in the fields now is final.
 		this.finishEdit();
@@ -918,6 +988,12 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 				};
 			},
 		});
+
+		const [stuck] = this.openScans as [OpenScansRow];
+		defs.push(
+			this.openScansDefinition(stuck, 'Scans that could not be imported', ['failed', 'stuck', 'error', 'retry', 'damaged'],
+				'Retry', () => this.plugin.syncEngine?.retryStuck()),
+		);
 
 		// Where scans go: the core daily note, or a custom folder and file. Render
 		// rows rather than controls: the dropdown needs a disabled option, the

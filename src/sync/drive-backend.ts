@@ -1,7 +1,7 @@
 import { requestUrl } from 'obsidian';
 import { IMAGE_EXTENSIONS } from '@papersync/scan-format';
 import type { RequestUrlParam, RequestUrlResponse } from 'obsidian';
-import type { EmptySource, SyncBackend, ScanReference } from '@/sync/sync-backend';
+import type { EmptySource, ScanListing, SyncBackend, ScanReference } from '@/sync/sync-backend';
 import type { ScanFile } from '@/validation/scan-file-schema';
 import { validateScanFile } from '@/validation/scan-file-schema';
 import { HttpStatusError, createSyncError, parseRetryAfter, scanTooLargeError } from '@/errors/sync-error';
@@ -87,6 +87,27 @@ function companionNames(baseName: string): string[] {
 	return IMAGE_EXTENSIONS.map((extension) => `${baseName}${extension}`);
 }
 
+// Exact companion match only: a prefix match would pair base "abc" with an unrelated
+// "abcd.jpg" or a "abc-thumb.jpg". Mirrors the folder backend's candidates.
+function imageFor(baseName: string, images: DriveFile[]): DriveFile | undefined {
+	const candidateNames = companionNames(baseName);
+	return images.find((f) => candidateNames.includes(f.name));
+}
+
+function refFor(json: DriveFile, images: DriveFile[]): ScanReference {
+	const id = json.name.replace(/\.json$/, '');
+	const image = imageFor(id, images);
+	return {
+		id,
+		jsonPath: json.id,
+		imagePath: image?.id ?? '',
+		createdTime: json.createdTime,
+		revision: typeof json.modifiedTime === 'string' ? json.modifiedTime : undefined,
+		jsonBytes: byteSize(json),
+		imageBytes: image ? byteSize(image) : undefined,
+	};
+}
+
 export class DriveBackend implements SyncBackend {
 	// JSON and photo uploads can become visible at different times or finish
 	// out of order. Wait up to 5 minutes from the JSON createdTime for its photo.
@@ -99,8 +120,9 @@ export class DriveBackend implements SyncBackend {
 	private pollIntervalSeconds: () => number;
 	private armedSeconds = 0;
 	private intervalId: number | null = null;
-	private onScanDiscovered: ((refs: ScanReference[]) => Promise<void>) | null = null;
-	private onPollResult: { failed: (err: unknown) => void; succeeded: () => void } | null = null;
+	private onScanDiscovered: ((refs: ScanListing) => Promise<void>) | null = null;
+	private onPollResult: { failed: (err: unknown) => void; succeeded: (listing: ScanListing) => void } | null = null;
+	private importedScans: () => ReadonlySet<string> = () => new Set();
 	private onSourceEmpty: ((empty: EmptySource | null) => void) | null = null;
 	private account: string | null = null;
 	// False once stopped: a poll still listing then must not hand its scans over.
@@ -168,12 +190,16 @@ export class DriveBackend implements SyncBackend {
 		this.lastSyncTimestamp = timestamp;
 	}
 
-	setOnScanDiscovered(callback: (refs: ScanReference[]) => Promise<void>): void {
+	setOnScanDiscovered(callback: (refs: ScanListing) => Promise<void>): void {
 		this.onScanDiscovered = callback;
 	}
 
-	setOnPollResult(callbacks: { failed: (err: unknown) => void; succeeded: () => void }): void {
+	setOnPollResult(callbacks: { failed: (err: unknown) => void; succeeded: (listing: ScanListing) => void }): void {
 		this.onPollResult = callbacks;
+	}
+
+	setImportedScans(read: () => ReadonlySet<string>): void {
+		this.importedScans = read;
 	}
 
 	setOnSourceEmpty(callback: (empty: EmptySource | null) => void): void {
@@ -259,7 +285,7 @@ export class DriveBackend implements SyncBackend {
 			if (refs.length > 0) {
 				await this.onScanDiscovered?.(refs);
 			} else {
-				this.onPollResult?.succeeded();
+				this.onPollResult?.succeeded(refs);
 			}
 		} catch (err) {
 			logger.warn(`Drive poll failed: ${errorMessage(err)}`);
@@ -277,7 +303,7 @@ export class DriveBackend implements SyncBackend {
 		}
 	}
 
-	async discoverUnsynced(): Promise<ScanReference[]> {
+	async discoverUnsynced(): Promise<ScanListing> {
 		const token = await this.oauthManager.getValidAccessToken();
 		logger.info('Got valid access token for Drive');
 
@@ -285,14 +311,16 @@ export class DriveBackend implements SyncBackend {
 		if (!folderId) {
 			logger.warn('PaperSync scans folder not found on Drive — nothing to sync');
 			this.onSourceEmpty?.('drive_no_folder');
-			return [];
+			return Object.assign([], { from: '' });
 		}
 		logger.info(`Found scans folder on Drive: ${folderId}`);
 
 		let query = `'${folderId}' in parents and trashed = false`;
-		if (this.lastSyncTimestamp) {
-			query += ` and createdTime > '${escapeQueryValue(this.lastSyncTimestamp)}'`;
-			logger.info(`Filtering for files created after ${this.lastSyncTimestamp}`);
+		// The cursor can move while Drive answers.
+		const from = this.lastSyncTimestamp;
+		if (from) {
+			query += ` and createdTime > '${escapeQueryValue(from)}'`;
+			logger.info(`Filtering for files created after ${from}`);
 		}
 
 		const allFiles = await this.listFiles(token, query);
@@ -304,57 +332,42 @@ export class DriveBackend implements SyncBackend {
 
 		// Nothing newer than the cursor is the normal case; only a listing of the whole
 		// folder can say that it holds no scans.
-		this.onSourceEmpty?.(jsonFiles.length === 0 && !this.lastSyncTimestamp ? 'drive_no_scans' : null);
+		this.onSourceEmpty?.(jsonFiles.length === 0 && !from ? 'drive_no_scans' : null);
 
-		const imageFor = (baseName: string, images: DriveFile[]): DriveFile | undefined => {
-			// Exact companion match only — a prefix match would pair base "abc" with an
-			// unrelated "abcd.jpg" or a "abc-thumb.jpg". Mirror folder-backend's candidates.
-			const candidateNames = companionNames(baseName);
-			return images.find((f) => candidateNames.includes(f.name));
-		};
+		const imported = this.importedScans();
 
 		// The cursor filter also hides a photo created at or before the cursor whose
 		// JSON landed after it (uploads finishing out of order). Look such companions
 		// up by name, with no time filter, before reporting them missing.
-		if (this.lastSyncTimestamp) {
+		if (from) {
 			const unpaired = jsonFiles
 				.map((f) => f.name.replace(/\.json$/, ''))
-				.filter((baseName) => !imageFor(baseName, imageFiles));
+				.filter((baseName) => !imported.has(baseName) && !imageFor(baseName, imageFiles));
 			for (let i = 0; i < unpaired.length; i += COMPANION_LOOKUP_BATCH) {
 				const names = unpaired.slice(i, i + COMPANION_LOOKUP_BATCH).flatMap(companionNames);
-				const byName = names.map((n) => `name = '${escapeQueryValue(n)}'`).join(' or ');
 				try {
-					imageFiles.push(...(await this.listFiles(token, `'${folderId}' in parents and trashed = false and (${byName})`)));
+					imageFiles.push(...(await this.listByName(token, folderId, names)));
 				} catch (err) {
-					// Best effort: a failed lookup leaves these scans photo-less (the
-					// missing-photo grace still applies) instead of failing discovery
-					// for every scan.
+					// Best effort: a failed lookup leaves these scans waiting for their
+					// photo instead of failing discovery for every scan.
 					logger.warn(`Photo lookup by name failed: ${errorMessage(err)}`);
 				}
 			}
 		}
 
-		const refs: ScanReference[] = [];
-
-		for (const file of jsonFiles) {
-			const baseName = file.name.replace(/\.json$/, '');
-			const imageFile = imageFor(baseName, imageFiles);
-
-			refs.push({
-				id: baseName,
-				jsonPath: file.id,
-				imagePath: imageFile?.id ?? '',
-				createdTime: file.createdTime,
-				revision: typeof file.modifiedTime === 'string' ? file.modifiedTime : undefined,
-				jsonBytes: byteSize(file),
-				imageBytes: imageFile ? byteSize(imageFile) : undefined,
-			});
-		}
+		const refs = jsonFiles
+			.map((file) => refFor(file, imageFiles))
+			.map((ref) => (imported.has(ref.id) ? { ...ref, imported: true } : ref));
 
 		const withImages = refs.filter((r) => r.imagePath !== '');
 		logger.info(`Found ${refs.length} scans, ${withImages.length} with paired images`);
 
-		return refs;
+		return Object.assign(refs, { from });
+	}
+
+	private async listByName(token: string, folderId: string, names: string[]): Promise<DriveFile[]> {
+		const byName = names.map((name) => `name = '${escapeQueryValue(name)}'`).join(' or ');
+		return this.listFiles(token, `'${folderId}' in parents and trashed = false and (${byName})`);
 	}
 
 	private async listFiles(token: string, query: string): Promise<DriveFile[]> {
