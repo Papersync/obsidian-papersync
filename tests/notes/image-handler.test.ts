@@ -6,6 +6,7 @@ const mockVault = {
 	createBinary: jest.fn().mockResolvedValue(undefined),
 	createFolder: jest.fn().mockResolvedValue(undefined),
 	readBinary: jest.fn(),
+	adapter: { stat: () => Promise.resolve({ size: (mockVault.createBinary.mock.calls.at(-1)?.[1] as ArrayBuffer | undefined)?.byteLength ?? 100 }) },
 };
 
 describe('saveImageToVault', () => {
@@ -115,15 +116,20 @@ describe('saveImageToVault with a name another file already holds', () => {
 	const bytes = (...values: number[]): ArrayBuffer => new Uint8Array(values).buffer;
 	const vault = {
 		getAbstractFileByPath: jest.fn(),
-		createBinary: jest.fn().mockResolvedValue(undefined),
+		createBinary: jest.fn((path: string, data: ArrayBuffer) => { files.set(path, data.slice(0, reaches)); return Promise.resolve(); }),
+		modifyBinary: jest.fn((file: TFile, data: ArrayBuffer) => { files.set(file.path, data); return Promise.resolve(); }),
 		createFolder: jest.fn().mockResolvedValue(undefined),
 		readBinary: jest.fn(),
+		adapter: { stat: (path: string) => Promise.resolve(files.has(path) ? { size: (files.get(path) as ArrayBuffer).byteLength } : null) },
 	};
+	// How many bytes of a new file reach the disk.
+	let reaches: number;
 	let files: Map<string, ArrayBuffer | 'folder'>;
 
 	beforeEach(() => {
 		jest.clearAllMocks();
 		files = new Map();
+		reaches = Infinity;
 		vault.getAbstractFileByPath.mockImplementation((path: string) => {
 			const entry = files.get(path);
 			if (entry === undefined) return null;
@@ -148,6 +154,18 @@ describe('saveImageToVault with a name another file already holds', () => {
 		expect(await saveImageToVault(vault as any, bytes(9, 9), 'att', 'a#b')).toBe('att/papersync-a_b-2.jpg');
 		expect(await saveImageToVault(vault as any, bytes(1, 2, 3), 'att', 'a_b')).toBe('att/papersync-a_b.jpg');
 		expect(vault.createBinary).not.toHaveBeenCalled();
+	});
+
+	it('says so when not all of it was saved, and the next try completes the same file', async () => {
+		reaches = 2;
+		await expect(saveImageToVault(vault as any, bytes(1, 2, 3), 'att', 's')).rejects.toMatchObject({ type: 'vault_write_failed', retriable: true, message: 'Only 2 of 3 bytes of att/papersync-s.jpg were saved' });
+		expect(await saveImageToVault(vault as any, bytes(1, 2, 3), 'att', 's')).toBe('att/papersync-s.jpg');
+		expect([...files]).toEqual([['att/papersync-s.jpg', bytes(1, 2, 3)]]);
+	});
+
+	it('nor is a file that is not there after all called saved', async () => {
+		vault.createBinary.mockResolvedValueOnce(undefined as never);
+		await expect(saveImageToVault(vault as any, bytes(1), 'att', 's')).rejects.toThrow('Only 0 of 1 bytes');
 	});
 
 	it('never treats a folder at the path as the photo', async () => {

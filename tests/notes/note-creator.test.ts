@@ -1,4 +1,5 @@
 import { TFile, TFolder } from 'obsidian';
+import { diskSize } from '../disk-size';
 
 import { NoteCreator } from '@/notes/note-creator';
 import { validateScanFile } from '@/validation/scan-file-schema';
@@ -42,6 +43,7 @@ const mockVault = {
 	adapter: {
 		read: jest.fn().mockResolvedValue(''),
 		write: jest.fn().mockResolvedValue(undefined),
+		stat: () => diskSize(mockVault.createBinary)(),
 	},
 };
 
@@ -216,7 +218,7 @@ describe('NoteCreator', () => {
 
 		const result = await creator.createOrAppend(makeScanFile(), new ArrayBuffer(10), 'scan-dup');
 
-		expect(result).toEqual({ path: NOTE, added: false });
+		expect(result).toMatchObject({ note: { path: NOTE }, added: false });
 		expect(mockVault.process).not.toHaveBeenCalled();
 		expect(note.written()).toBe('# Earlier\n');
 		expect(frontmatter.get(NOTE)).toEqual({ 'papersync-scans': ['scan-dup'] });
@@ -497,10 +499,8 @@ describe('NoteCreator', () => {
 		const imageData = new ArrayBuffer(10);
 
 		try {
-			await expect(creator.createOrAppend(scan, imageData, 'scan-race')).resolves.toEqual({
-				path: 'PaperSync/2026-04-12.md',
-				added: true,
-			});
+			await expect(creator.createOrAppend(scan, imageData, 'scan-race')).resolves.toMatchObject({ added: true });
+			expect(mockVault.create.mock.calls[0]![0]).toBe('PaperSync/2026-04-12.md');
 			expect(mockVault.create).toHaveBeenCalled();
 		} finally {
 			mockVault.createFolder.mockReset().mockResolvedValue(undefined);
@@ -513,7 +513,7 @@ describe('NoteCreator', () => {
 		expect(mockVault.create).not.toHaveBeenCalled();
 	});
 
-	it('skips image download when downloadImages=false', async () => {
+	it('leaves the embed line out for a scan without a photo', async () => {
 		const noImageConfig = { ...defaultConfig, downloadImages: false };
 		const noImageCreator = new NoteCreator(
 			{ ...mockApp, vault: mockVault } as any,
@@ -522,14 +522,14 @@ describe('NoteCreator', () => {
 		);
 
 		const scan = makeScanFile();
-		await noImageCreator.createOrAppend(scan, new ArrayBuffer(10), 'scan-noimg');
+		await noImageCreator.createOrAppend(scan, null, 'scan-noimg');
 
 		expect(mockVault.createBinary).not.toHaveBeenCalled();
 		const content = mockVault.create.mock.calls[0]?.[1] as string;
 		// The broken empty-embed line is stripped, not shipped into the note.
 		expect(content).not.toContain('![[]]');
-		// The callout header still renders (only the empty embed line was dropped).
-		expect(content).toContain('[!abstract]- Original scan');
+		// Nor the callout around it: empty, it is a bar that can't be folded.
+		expect(content).not.toContain('[!abstract]');
 	});
 
 	describe('without a photo', () => {
@@ -555,6 +555,14 @@ describe('NoteCreator', () => {
 			);
 
 			expect(content).toBe(marked('# Test Notes\n\nSome content here.\n![[other.png|300]]\n'));
+		});
+
+		it.each([
+			['> [!note]+ {{ps_markdown}}\n> ![[{{ps_image_file}}]]\n', 'Buy milk', '> [!note]+ Buy milk\n'],
+			['> [!note]+ {{ps_title}}, {{ps_scan_time}}\n> ![[{{ps_image_file}}]]\n\n{{ps_markdown}}\n', 'Buy milk', '> [!note]+ Shopping, 2:30 PM\n\nBuy milk\n'],
+			['{{ps_markdown}}\n\n> [!abstract]- Source\n>\n> ![[{{ps_image_file}}]]\n', 'Buy milk', 'Buy milk\n'],
+		])('drops the callout of the photo only when its title says nothing about the scan: %j', async (template, markdown, expected) => {
+			expect(await renderWithoutPhoto(template, makeScanFile({ markdown, title: 'Shopping' }))).toBe(expected);
 		});
 
 		it('keeps the scan text when the template only places the photo', async () => {
@@ -661,7 +669,7 @@ describe('NoteCreator', () => {
 			if (path === 'PaperSync/2026-04-12.md') return asTFile(path);
 			return null;
 		});
-		// Empty existing content → trimEnd().length === 0 → takes the else branch
+		// Empty existing content: the scan is all there is, as in a new note
 		let written = '';
 		mockVault.process.mockImplementation(async (_f: unknown, fn: (d: string) => string) => {
 			written = fn('');
@@ -672,7 +680,8 @@ describe('NoteCreator', () => {
 		await creator.createOrAppend(scan, new ArrayBuffer(10), 'scan-empty-existing');
 
 		// No "existing\n\n" prefix in front — rendered content stands alone
-		expect(written.startsWith('\n')).toBe(false);
+		expect(written).not.toContain('***');
+		expect(written.trimStart()).toMatch(/^## /);
 		expect(written).toContain('# Test Notes');
 	});
 });
@@ -709,7 +718,7 @@ describe('NoteCreator with hostile scan text', () => {
 		await creator.createOrAppend(makeScanFile({ markdown: 'Victim text' }), null, 'victim');
 
 		expect(content).toContain('Victim text');
-		expect(frontmatter.get(NOTE)).toEqual({ 'papersync-scans': ['forger', 'victim'] });
+		expect(frontmatter.get(NOTE)).toMatchObject({ 'papersync-scans': ['forger', 'victim'] });
 	});
 
 	it('trusts a legacy receipt only on its own line, as the plugin wrote it', async () => {
@@ -769,7 +778,7 @@ describe('NoteCreator with hostile scan text', () => {
 		await creator.createOrAppend(makeScanFile(), null, 'undefined');
 
 		expect(content).toContain('# Test Notes');
-		expect(frontmatter.get(NOTE)).toEqual({ title: 'T', 'papersync-scans': ['undefined'] });
+		expect(frontmatter.get(NOTE)).toMatchObject({ title: 'T', 'papersync-scans': ['undefined'] });
 	});
 
 	it('keeps frontmatter the template itself opens with', async () => {

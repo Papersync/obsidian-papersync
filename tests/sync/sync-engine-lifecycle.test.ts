@@ -41,7 +41,7 @@ function makeApp(): {
 		create: () => Promise<{ path: string }>;
 		createBinary: () => Promise<void>;
 		createFolder: () => Promise<void>;
-		adapter: { read: () => Promise<string>; write: () => Promise<void> };
+		adapter: { read: () => Promise<string>; write: () => Promise<void>; stat: () => Promise<{ size: number }> };
 	};
 } {
 	return {
@@ -55,6 +55,7 @@ function makeApp(): {
 			adapter: {
 				read: () => Promise.resolve(''),
 				write: () => Promise.resolve(),
+				stat: () => Promise.resolve({ size: 4 }),
 			},
 		},
 	};

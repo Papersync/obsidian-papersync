@@ -292,8 +292,8 @@ export class SyncEngine {
 								this.pendingNetwork.delete(ref.id);
 								return 'waiting-image';
 							}
-							const note = await this.noteCreator.createOrAppend(scanFile, imageData, ref.id);
-							if (note.added) {addedTo.push(note.path);}
+							const { note, added } = await this.noteCreator.createOrAppend(scanFile, imageData, ref.id);
+							if (added) {addedTo.push(note.path);}
 							written = scanFile;
 							await this.backend.markSynced(ref, scanFile);
 							this.pendingNetwork.delete(ref.id);

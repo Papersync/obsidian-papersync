@@ -6,6 +6,7 @@ import { FolderBackend } from '@/sync/folder-backend';
 import { SyncEngine } from '@/sync/sync-engine';
 import { SyncState } from '@/sync/sync-state';
 import { ErrorHandler } from '@/errors/error-handler';
+import { diskSize } from '../disk-size';
 
 const config = {
 	templateString: '{{ps_markdown}}\n![[{{ps_image_file}}]]',
@@ -15,10 +16,10 @@ const config = {
 };
 const vault = {
 	getAbstractFileByPath: jest.fn().mockReturnValue(null),
-	create: jest.fn().mockResolvedValue(undefined),
+	create: jest.fn((path: string, _text: string) => Promise.resolve({ path })),
 	createBinary: jest.fn().mockResolvedValue(undefined),
 	createFolder: jest.fn().mockResolvedValue(undefined),
-	adapter: { read: jest.fn().mockResolvedValue(''), write: jest.fn().mockResolvedValue(undefined) },
+	adapter: { read: jest.fn().mockResolvedValue(''), write: jest.fn().mockResolvedValue(undefined), stat: () => diskSize(vault.createBinary)() },
 };
 
 describe('missing companion through real filesystem and sync engine', () => {
@@ -77,8 +78,8 @@ describe('missing companion through real filesystem and sync engine', () => {
 		await engine.forceSyncNow();
 		await engine.forceSyncNow();
 		expect(vault.create).toHaveBeenCalledTimes(1);
-		expect(vault.create.mock.calls[0][1]).toContain('# Kept handwriting');
-		expect(vault.create.mock.calls[0][1]).not.toContain('![[');
+		expect(vault.create.mock.calls[0]![1]).toContain('# Kept handwriting');
+		expect(vault.create.mock.calls[0]![1]).not.toContain('![[');
 		expect(vault.createBinary).not.toHaveBeenCalled();
 		expect(JSON.parse(fs.readFileSync(path.join(dir, 'scan.json'), 'utf8')).synced).toBe(true);
 	});
@@ -93,7 +94,7 @@ describe('missing companion through real filesystem and sync engine', () => {
 		jest.setSystemTime(Date.now() + 60_000);
 		await engine.forceSyncNow();
 		expect(vault.createBinary).toHaveBeenCalledTimes(1);
-		expect(vault.create.mock.calls[0][1]).toContain('![[Attachments/');
+		expect(vault.create.mock.calls[0]![1]).toContain('![[Attachments/');
 	});
 
 	it('falls back after the bounded upload grace without holding the batch open', async () => {
