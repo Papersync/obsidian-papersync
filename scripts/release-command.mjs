@@ -19,7 +19,10 @@ export function run(command, args, { timeout = 30_000, env = {}, show = false } 
                 if (grouped) { process.kill(-child.pid, signal); }
                 else { child.kill(signal); }
             } catch (error) {
-                if (error.code !== 'ESRCH') { throw error; }
+                // Gone, or (EPERM, macOS) every process left in our own group is dead
+                // and only waiting to be reaped. Throwing here would crash the helper
+                // from a timer or event handler instead of rejecting.
+                if (error.code !== 'ESRCH' && error.code !== 'EPERM') { throw error; }
             }
         };
         const stop = (reason) => {
