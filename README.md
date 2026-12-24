@@ -17,7 +17,7 @@ Snap a handwritten page with the [Papersync app](https://papersync.ai), and it l
 
 ## What it does
 
-- Adds each page to your daily note as Markdown, or to a folder and file you choose. Works with Periodic Notes.
+- Adds each page to your daily note as Markdown, or to a folder and file you choose. Works with Periodic Notes. Code you copy out of a scan can hold invisible characters.
 - Saves the photo with the text, so the original is one click away. A scan is added once its photo has arrived.
 - Lays out every scan with a template you can edit.
 - Picks up new scans by itself while Obsidian is open.
@@ -37,9 +37,9 @@ On a second computer with the same vault, the template and **Save scans to** com
 
 ## Privacy
 
-- No Papersync server, no account, no telemetry.
-- **Folder sync** reads your chosen folder outside the vault. On macOS, reading an iCloud file that was offloaded asks iCloud to download it. The plugin makes no network requests.
-- **Google Drive** talks only to Google, with the `drive.file` scope. The sign-in token stays in Obsidian's secret storage. See [SECURITY.md](SECURITY.md).
+- No Papersync server, no Papersync account, no telemetry.
+- **Folder sync** reads your chosen folder outside the vault, and marks each imported scan there as synced. To suggest a folder, Settings looks for one named Papersync in the common sync locations, and can create it when you pick one. On macOS, reading an iCloud file that was offloaded asks iCloud to download it. The plugin makes no network requests.
+- **Google Drive** needs a Google account and talks only to Google, with the `drive.file` scope. Imported scans are marked as synced there too. The plugin asks for your email address, to show which account is connected. The sign-in token stays in Obsidian's secret storage. See [SECURITY.md](SECURITY.md).
 
 ## Install
 
@@ -49,4 +49,4 @@ Search **Papersync** in **Settings › Community plugins**, or open it in the [p
 
 [Discussions](https://github.com/Papersync/obsidian-papersync/discussions/categories/q-a) for questions, [issues](https://github.com/Papersync/obsidian-papersync/issues/new/choose) for bugs. Building from source: [CONTRIBUTING.md](CONTRIBUTING.md). Licensed under [MIT](LICENSE).
 
-For a bug report, include the lines starting with `[PaperSync] error` from the developer console (Cmd+Option+I on Mac, Ctrl+Shift+I on Windows and Linux).
+For a bug report, include the lines starting with `[PaperSync] error` from the developer console (Cmd+Option+I on Mac, Ctrl+Shift+I on Windows and Linux). Remove folder paths and scan text before you post them.

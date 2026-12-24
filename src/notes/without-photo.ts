@@ -1,15 +1,15 @@
 import { renderTemplate } from '@/notes/template-engine';
 import type { TemplateContext } from '@/notes/template-engine';
 
-// Stands in for the photo's path while a template is rendered. A scan text that
-// contained it would only be naming its own photo.
+// Stands in for the photo's path while a template is rendered. Scan text never holds it:
+// keepInert takes the zero characters out.
 const PHOTO = '\u0000papersync-photo\u0000';
 
 // With no photo, the line that embeds it would be a broken `![[]]`. That whole line
 // goes (with any callout, list or task marker, and a size or alias in it); an embed
 // inside other text goes on its own.
 const EMBED_LINE = /^[ \t]*(?:>[ \t]*)*(?:(?:[-*+]|\d+[.)])[ \t]*(?:\[.\][ \t]*)?)?!\[\[(?:\|[^\]\n]*)?\]\][ \t]*\r?$/;
-const INLINE_EMBED = /[ \t]*!\[\[(?:\|[^\]\n]*)?\]\]/g;
+const INLINE_EMBED = /(?<![ \t])[ \t]*!\[\[(?:\|[^\]\n]*)?\]\]/g;
 const QUOTED = /^[ \t]*>/;
 const CALLOUT_TITLE = /^[ \t]*>[ \t]*\[!/;
 
@@ -30,10 +30,17 @@ export function renderWithoutPhoto(template: string, context: TemplateContext): 
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i]!;
 		if (CALLOUT_TITLE.test(line) && written.has(line)) {
+			// Up to the first line that is not there for the photo, and no further: a scan can
+			// repeat the title as often as it likes.
 			let end = i + 1;
-			while (QUOTED.test(lines[end] ?? '')) {end++;}
-			const inside = lines.slice(i + 1, end).filter((quoted) => !/^[ \t>]*$/.test(quoted));
-			if (inside.length > 0 && inside.every((quoted) => quoted.includes(PHOTO) && withoutPhoto(quoted) === null)) {
+			let photos = 0;
+			for (; QUOTED.test(lines[end] ?? ''); end++) {
+				const quoted = lines[end]!;
+				if (/^[ \t>]*$/.test(quoted)) {continue;}
+				if (!quoted.includes(PHOTO) || withoutPhoto(quoted) !== null) {photos = 0; break;}
+				photos++;
+			}
+			if (photos > 0) {
 				i = end - 1;
 				continue;
 			}

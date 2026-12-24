@@ -12,6 +12,7 @@ export type SyncErrorType =
 	| 'scan_missing'
 	| 'folder_access'
 	| 'scan_too_large'
+	| 'scan_name'
 	| 'drive_error'
 	| 'vault_write_failed'
 	| 'note_busy';
@@ -72,6 +73,7 @@ export function createSyncError(
 		// Set per errno code by the folder backend (EBUSY retriable, EACCES not).
 		folder_access: false,
 		scan_too_large: false,
+		scan_name: false,
 		// Set per status by the classifier (5xx retriable, other 4xx not).
 		drive_error: false,
 		vault_write_failed: true,

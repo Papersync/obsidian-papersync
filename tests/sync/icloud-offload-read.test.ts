@@ -14,6 +14,7 @@ describe('triggerICloudDownload — read nudge', () => {
 	});
 
 	afterEach(() => {
+		jest.useRealTimers();
 		jest.restoreAllMocks();
 	});
 
@@ -52,11 +53,14 @@ describe('triggerICloudDownload — read nudge', () => {
 
 	it('does not wait past the timeout for a read that never returns', async () => {
 		jest.spyOn(fs.promises, 'open').mockReturnValue(new Promise<fs.promises.FileHandle>(() => {}));
+		// The clock of the test: a real timer can go off a millisecond early.
+		jest.useFakeTimers();
+		const done = jest.fn();
+		void triggerICloudDownload('/non/existent/hung.json', 300).then(done);
 
-		const start = Date.now();
-		const result = await triggerICloudDownload('/non/existent/hung.json', 300);
-
-		expect(result).toBe(false);
-		expect(Date.now() - start).toBeLessThan(2_000);
+		await jest.advanceTimersByTimeAsync(299);
+		expect(done).not.toHaveBeenCalled();
+		await jest.advanceTimersByTimeAsync(1);
+		expect(done).toHaveBeenCalledWith(false);
 	});
 });

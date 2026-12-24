@@ -131,6 +131,47 @@ describe('FolderBackend links', () => {
 		await expect(new FolderBackend(dir).fetchImage({ id: 'a', jsonPath: '', imagePath })).resolves.toBeNull();
 	});
 
+	// The look at the file says it is an ordinary one, and only then a link takes its place.
+	it('follows no link that takes the place of a file in between', async () => {
+		const jsonPath = path.join(dir, 'a.json');
+		const linked = path.join(outside, 'scan.json');
+		fs.writeFileSync(jsonPath, fs.readFileSync(linked));
+		const before = await fs.promises.lstat(jsonPath);
+		const ref = { id: 'a', jsonPath, imagePath: jsonPath };
+		const swap = (): void => { fs.rmSync(jsonPath); fs.symlinkSync(linked, jsonPath); };
+		const look = jest.spyOn(fs.promises, 'lstat').mockResolvedValue(before as never);
+		const backend = new FolderBackend(dir);
+
+		const content = fs.readFileSync(linked, 'utf-8');
+		const read = fs.promises.readFile.bind(fs.promises);
+		const reading = jest.spyOn(fs.promises, 'readFile').mockImplementationOnce(async (...args) => {
+			const bytes = await read(...args);
+			swap();
+			return bytes;
+		});
+		await expect(backend.markSynced(ref)).rejects.toMatchObject({ type: 'scan_missing' });
+		reading.mockRestore();
+		expect(fs.readFileSync(linked, 'utf-8')).toBe(content);
+
+		await expect(backend.discoverUnsynced()).resolves.toEqual([]);
+		await expect(backend.fetchScan(ref)).rejects.toMatchObject({ type: 'scan_missing' });
+		await expect(backend.fetchImage(ref)).resolves.toBeNull();
+		look.mockRestore();
+	});
+
+	it('does not make a scan file again that is gone', async () => {
+		const jsonPath = path.join(dir, 'a.json');
+		fs.writeFileSync(jsonPath, JSON.stringify(scan));
+		const read = fs.promises.readFile.bind(fs.promises);
+		jest.spyOn(fs.promises, 'readFile').mockImplementationOnce(async (...args) => {
+			const bytes = await read(...args);
+			fs.rmSync(jsonPath);
+			return bytes;
+		});
+		await expect(new FolderBackend(dir).markSynced({ id: 'a', jsonPath, imagePath: '' })).rejects.toMatchObject({ type: 'scan_missing' });
+		expect(fs.existsSync(jsonPath)).toBe(false);
+	});
+
 	it('skips a linked scan JSON in discovery and refuses to fetch it', async () => {
 		const jsonPath = path.join(dir, 'linked.json');
 		fs.symlinkSync(path.join(outside, 'scan.json'), jsonPath);

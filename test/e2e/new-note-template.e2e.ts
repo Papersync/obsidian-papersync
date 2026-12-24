@@ -77,6 +77,15 @@ describe('The default template for new notes', function () {
 		await setDailyNotes(false, '', 'YYYY-MM-DD');
 	});
 
+	it('makes no second note for a name that is taken in another case', async function () {
+		await setTemplate('Templates/New.md');
+		await writeVaultFile('NewCase/Inbox.md', 'Mine\n');
+		await setDestination({ saveTo: 'custom', customFolder: 'NewCase', customFileName: 'inbox' });
+		expect(await scanAndWait(dir, `NEW_CASE_${Date.now()}`)).toEqual(['NewCase/inbox.md']);
+		expect((await notesIn('NewCase')).sort()).toEqual(['NewCase/Inbox.md', 'NewCase/inbox.md']);
+		expect(await readFile('NewCase/Inbox.md')).toBe('Mine\n');
+	});
+
 	it('stops no scan when it is gone, and changes nothing when there is none', async function () {
 		const said = async (): Promise<string> => browser.execute(() => [...document.querySelectorAll('.notice')].map((notice) => notice.textContent).join('\n'));
 		await setTemplate('Templates/Gone.md');

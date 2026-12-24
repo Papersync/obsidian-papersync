@@ -3,16 +3,16 @@ import type { SyncError, SyncErrorType } from '@/errors/sync-error';
 
 // Failures that come from the scan file itself: reading it again reads the same
 // bytes, so only a changed file, a newer plugin or the user is worth another try.
-const FOR_GOOD = new Set<SyncErrorType>(['schema_mismatch', 'scan_newer_version', 'scan_too_large', 'obsidian_version']);
+const FOR_GOOD = new Set<SyncErrorType>(['schema_mismatch', 'scan_newer_version', 'scan_too_large', 'scan_name', 'obsidian_version']);
 
 export type StuckReason = Extract<
 	SyncErrorType,
-	'schema_mismatch' | 'scan_newer_version' | 'scan_too_large' | 'folder_access' | 'vault_write_failed' | 'drive_error' | 'permission_denied' | 'note_busy'
+	'schema_mismatch' | 'scan_newer_version' | 'scan_too_large' | 'scan_name' | 'folder_access' | 'vault_write_failed' | 'drive_error' | 'permission_denied' | 'note_busy'
 >;
 // Not in here: what clears by itself (network, a file still in the cloud) and what is
 // wrong with the connection rather than with one scan.
 const REASONS: ReadonlySet<SyncErrorType> = new Set<StuckReason>([
-	'schema_mismatch', 'scan_newer_version', 'scan_too_large', 'folder_access', 'vault_write_failed', 'drive_error', 'permission_denied', 'note_busy',
+	'schema_mismatch', 'scan_newer_version', 'scan_too_large', 'scan_name', 'folder_access', 'vault_write_failed', 'drive_error', 'permission_denied', 'note_busy',
 ]);
 
 /** The scan's own file is why: waiting does not help. */

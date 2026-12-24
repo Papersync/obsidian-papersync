@@ -15,6 +15,7 @@ import { showScansAdded } from '@/ui/added-notice';
 
 import { importedScans } from '@/notes/scan-records';
 import { retryPause } from '@/sync/retry-schedule';
+import { checkScanName } from '@/sync/scan-name';
 import { PhotoWait } from '@/sync/photo-wait';
 import type { GraceOverrideSupplier } from '@/sync/photo-wait';
 
@@ -345,6 +346,7 @@ export class SyncEngine {
 								return 'skipped';
 							}
 							if (!photoMissing(ref)) {announce();}
+							checkScanName(ref.id);
 
 							const image = downloadImages ? await this.fetchPhoto(ref) : null;
 							if (

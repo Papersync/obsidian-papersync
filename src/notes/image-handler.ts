@@ -18,10 +18,11 @@ function imageExtension(data: ArrayBuffer): 'png' | 'jpg' {
 // from a file name in the synced folder or on Drive, where it can hold '/', '..'
 // or characters Obsidian rejects; Obsidian's path check does not stop '..', so a
 // crafted id could otherwise write outside the attachments folder (or the vault).
-// Wikilink characters are replaced too, so the embed always resolves.
+// Wikilink characters are replaced too, so the embed always resolves, and the backtick,
+// so a name written as text never becomes code.
 export function attachmentBaseName(scanId: string): string {
 	const safe = scanId
-		.replace(/[\\/:*?"<>|#^[\]\p{Cc}]/gu, '_')
+		.replace(/[\\/:*?"<>|#^[\]`\p{Cc}]/gu, '_')
 		.replace(/\.{2,}/g, '_')
 		.replace(/^[.\s]+|[.\s]+$/g, '');
 	return `papersync-${safe || 'scan'}`;

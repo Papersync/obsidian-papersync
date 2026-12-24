@@ -105,6 +105,7 @@ describe('attachmentBaseName', () => {
 		['a\\b:c|d#e^f[g]', 'papersync-a_b_c_d_e_f_g_'],
 		['  .  ', 'papersync-scan'],
 		['line\nbreak', 'papersync-line_break'],
+		['a `b` c', 'papersync-a _b_ c'],
 		['Notes from café', 'papersync-Notes from café'],
 	])('makes %j safe as %j', (id, expected) => {
 		expect(attachmentBaseName(id)).toBe(expected);

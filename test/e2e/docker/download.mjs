@@ -1,6 +1,7 @@
 // Fills the shared cache once, so containers that start side by side do not all download
 // the same files into it.
 import ObsidianLauncher from 'obsidian-launcher';
+import { otherPlugins } from './other-plugins.mjs';
 
 const launcher = new ObsidianLauncher({ cacheDir: '.obsidian-cache' });
 for (const row of ['earliest', 'latest']) {
@@ -10,4 +11,4 @@ for (const row of ['earliest', 'latest']) {
 	await launcher.downloadInstaller(installer);
 	await launcher.downloadChromedriver(installer);
 }
-await launcher.downloadPlugins([{ id: 'periodic-notes', version: '0.0.17' }]);
+await launcher.downloadPlugins(otherPlugins);

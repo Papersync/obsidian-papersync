@@ -82,14 +82,14 @@ describe('renderTemplate', () => {
 
  it('renders new tokens as single-line literal Markdown without recursive substitution', () => {
 	const value = '[[Page#Heading|Alias]]\n# Title **bold** <tag> \r\n{{ps_model}}';
-	const escaped = String.raw`\[\[Page\#Heading\|Alias\]\] \# Title \*\*bold\*\* \<tag\>  \{\{ps\_model\}\}`;
+	const escaped = String.raw`\[\[Page\#Heading\|Alias\]\] \# Title \*\*bold\*\* \<@@tag\>  \{\{ps\_model\}\}`.replace('@@', '\u200B');
 	expect(renderTemplate('{{ps_title}} | {{ps_summary}}', {
 		...defaultContext, ps_title: value, ps_summary: value,
 	})).toBe(`${escaped} | ${escaped}`);
-	expect(renderTemplate('{{ps_markdown}}', { ...defaultContext, ps_markdown: value })).toBe(value);
+	expect(renderTemplate('{{ps_markdown}}', { ...defaultContext, ps_markdown: value })).toBe(value.replace('<tag', '<\u200Btag'));
 	expect(renderTemplate('{{ps_provider}}|{{ps_model}}', {
 		...defaultContext, ps_provider: 'a\nb', ps_model: 'm <%* x %>',
-	})).toBe(String.raw`a b|m \<\%\* x \%\>`);
+	})).toBe('a b|m \\<\u200B\\%\\* x \\%\u200B\\>');
  });
 
 it('neutralizes executable syntax in the scan markdown', () => {

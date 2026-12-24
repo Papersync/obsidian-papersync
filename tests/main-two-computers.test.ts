@@ -4,6 +4,7 @@ import * as obsidian from 'obsidian';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import * as folders from '@/utils/fs';
 import PaperSyncPlugin from '@/main';
 import { DEFAULT_SETTINGS, PaperSyncSettingTab } from '@/settings';
 import { OAUTH_TOKEN_SECRET_ID } from '@/config';
@@ -82,6 +83,26 @@ describe('starting after an upgrade from 0.1.8', () => {
 		expect(device[CONNECTION]).toMatchObject({ backendType: 'folder', folderPath: dir });
 		expect(disk.writes).toBe(0);
 		expect(notices).toEqual([]);
+	});
+
+	it.each(['\\\\server\\share', '//server/share', '\\/server/share'])('a network folder is not even looked at (%j)', async (folderPath) => {
+		const looked = jest.spyOn(folders, 'isExistingDirectory');
+		const { plugin, device, startSync } = boot(from018({ backendType: 'folder', folderPath }));
+		await start(plugin);
+
+		expect(looked).not.toHaveBeenCalled();
+		expect(startSync).not.toHaveBeenCalled();
+		expect(plugin.isNewComputer).toBe(true);
+		expect(plugin.settings).toMatchObject({ backendType: 'none', folderPath: '', setupComplete: false });
+		expect(device[CONNECTION]).toBeUndefined();
+	});
+
+	it('a network folder that was picked on this computer stays', async () => {
+		const own = { setupComplete: true, backendType: 'folder', folderPath: '//server/share', lastSyncTimestamp: '' };
+		const { plugin, startSync } = boot({ ...SHARED }, { [CONNECTION]: own });
+		await start(plugin);
+		expect(startSync).toHaveBeenCalledTimes(1);
+		expect(plugin.settings.folderPath).toBe('//server/share');
 	});
 
 	it('a working Google Drive keeps syncing, and lists everything once for what 0.1.8 skipped', async () => {
@@ -477,6 +498,39 @@ describe('a settings file that is not there yet', () => {
 		expect(disk.file).toMatchObject({ templateString: DEFAULT_SETTINGS.templateString, saveTo: '' });
 		expect(plugin.hasTemplateConflict).toBe(false);
 		expect(startSync).not.toHaveBeenCalled();
+	});
+
+	it.each([['scans come from a folder', { backendType: 'folder', folderPath: '/somewhere' }], ['scans come from Google Drive', { backendType: 'drive' }]])('Full reset ends a stored Google sign-in when %s', async (_name, connection) => {
+		const request = jest.spyOn(obsidian, 'requestUrl').mockClear().mockResolvedValue({ status: 200 } as never);
+		const { plugin } = boot({ ...SHARED }, { [CONNECTION]: { setupComplete: true, lastSyncTimestamp: '', folderPath: '', ...connection } }, 'token');
+		await start(plugin);
+		const tab = new PaperSyncSettingTab({} as never, Object.assign(plugin, { registerDomEvent: jest.fn() })) as unknown as { refresh: () => void; fullReset: () => Promise<void> };
+		tab.refresh = jest.fn();
+		await tab.fullReset();
+		expect(request.mock.calls).toEqual([[expect.objectContaining({ url: 'https://oauth2.googleapis.com/revoke', body: 'token=token' })]]);
+		expect(plugin.app.secretStorage.getSecret(OAUTH_TOKEN_SECRET_ID)).toBe('');
+		await tab.fullReset();
+		expect(request).toHaveBeenCalledTimes(1);
+	});
+
+	it.each(['fullReset', 'disconnectGoogle'] as const)('a folder picked while Google has not answered yet stays (%s)', async (button) => {
+		let answer!: (response: unknown) => void;
+		jest.spyOn(obsidian, 'requestUrl').mockClear().mockReturnValue(new Promise((resolve) => { answer = resolve; }) as never);
+		const { plugin, device } = boot({ ...SHARED }, { [CONNECTION]: { setupComplete: true, lastSyncTimestamp: '', folderPath: '', backendType: 'drive' } }, 'token');
+		await start(plugin);
+		const tab = new PaperSyncSettingTab({} as never, Object.assign(plugin, { registerDomEvent: jest.fn() })) as unknown as {
+			refresh: () => void; fullReset: () => Promise<void>; disconnectGoogle: () => Promise<void>; selectFolderLocation: (path: string, type: string) => Promise<void>;
+		};
+		tab.refresh = jest.fn();
+		const pressed = tab[button]();
+		await jest.advanceTimersByTimeAsync(1000);
+		expect(plugin.settings).toMatchObject({ backendType: 'none', setupComplete: false });
+		await tab.selectFolderLocation(dir, 'custom');
+		answer({ status: 200 });
+		await pressed;
+		await jest.advanceTimersByTimeAsync(1000);
+		expect(plugin.settings).toMatchObject({ backendType: 'folder', folderPath: dir, setupComplete: true });
+		expect(device[CONNECTION]).toMatchObject({ backendType: 'folder', folderPath: dir });
 	});
 
 	it('and changes nothing about the way of an ordinary Full reset', async () => {

@@ -2,7 +2,7 @@ import { App, Notice, Vault, TFile, getFrontMatterInfo, normalizePath } from 'ob
 import type { FileManager } from 'obsidian';
 import { scanTitle } from '@papersync/scan-format';
 import { renderTemplate } from '@/notes/template-engine';
-import { MAX_SUMMARY_CHARS, MAX_TITLE_CHARS, clampLength, neutralizeMarkdown } from '@/notes/untrusted-text';
+import { MAX_SUMMARY_CHARS, MAX_TITLE_CHARS, clampLength, keepInert } from '@/notes/untrusted-text';
 import type { TemplateContext } from '@/notes/template-engine';
 import { splitTemplate } from '@/notes/template-properties';
 import { attachmentBaseName, saveImageToVault } from '@/notes/image-handler';
@@ -73,7 +73,7 @@ function comparable(line: string): string {
 // Whether more than half of a scan's own lines are in the note, tasks ticked or not.
 function holdsMostOf(content: string, markdown: string): boolean {
 	const inNote = new Set(content.split('\n').map(comparable));
-	const own = neutralizeMarkdown(markdown).split('\n').filter((line) => line.trim() !== '').map(comparable);
+	const own = keepInert(markdown).split('\n').filter((line) => line.trim() !== '').map(comparable);
 	return own.filter((line) => inNote.has(line)).length * 2 > own.length;
 }
 
@@ -285,6 +285,10 @@ export class NoteCreator {
 		const fileManager: Partial<FileManager> = this.app.fileManager;
 		const template = this.obsidianSetting('newFileTemplate')?.trim();
 		if (!template || typeof fileManager.createNewNote !== 'function') {return null;}
+		// Obsidian would choose the next free name ("inbox 1") for a name that is taken in
+		// another case ("Inbox"), and the note would only have to go again.
+		const isTaken = this.vault.getMarkdownFiles().some(({ path }) => path.toLowerCase() === notePath.toLowerCase());
+		if (isTaken || await this.vault.adapter.exists(notePath)) {return null;}
 		let made: TFile;
 		try {
 			// Obsidian says it for every note when there is no such template.
@@ -345,11 +349,11 @@ export class NoteCreator {
 		const lines = renderWithoutPhoto(template, context);
 		// A template that only places the photo would import nothing for this scan
 		// and still mark it imported, so keep its text instead.
-		const textSentinel = '\u0000papersync-text\u0000';
+		const textSentinel = '\uE000papersync-text\uE000';
 		const placesText = renderTemplate(template, { ...context, ps_markdown: textSentinel }).includes(textSentinel);
 		if (!placesText && context.ps_markdown.trim() !== '') {
 			if (lines.length > 0) {lines.push('');}
-			lines.push(neutralizeMarkdown(context.ps_markdown));
+			lines.push(keepInert(context.ps_markdown));
 		}
 		return lines.join('\n');
 	}

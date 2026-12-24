@@ -15,7 +15,7 @@ import { STRINGS } from '@/utils/strings';
 import PaperSyncPlugin from '@/main';
 import { PaperSyncSettingTab } from '@/settings';
 import { FakeVault } from '../fake-vault';
-import { realTick, settle } from '../settle';
+import { diskAtRest, realTick, settle } from '../settle';
 
 const NOTE = 'Daily/2026-12-23.md';
 const PHOTO = 'Attachments/papersync-scan.jpg';
@@ -48,7 +48,7 @@ const synced = (id = 'scan'): boolean => (JSON.parse(source(id)) as { synced?: b
 // Long waits in bigger steps: the disk still gets its turn after each.
 async function wait(ms: number): Promise<void> {
 	const step = ms > 60_000 ? 5_000 : 1_000;
-	for (let left = ms; left > 0; left -= step) { await jest.advanceTimersByTimeAsync(Math.min(step, left)); await realTick(); }
+	for (let left = ms; left > 0; left -= step) { await jest.advanceTimersByTimeAsync(Math.min(step, left)); await diskAtRest(); }
 }
 
 beforeEach(() => {
@@ -71,7 +71,6 @@ afterEach(() => {
 	jest.restoreAllMocks();
 });
 
-jest.setTimeout(20_000);
 
 describe('while the photo is not there', () => {
 	it('nothing at all changes in the vault, however long it takes and through a restart; then the scan comes whole, by itself', async () => {

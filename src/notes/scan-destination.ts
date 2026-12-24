@@ -27,7 +27,8 @@ export function effectiveSaveTo(saveTo: SaveTo, daily: DailyNotesConfig): 'daily
 }
 
 // Moment tokens. A letter run made only of these may be a date format.
-const MOMENT_RUN = /^(?:Mo|Do|DDDo|do|Qo|wo|Wo|Y+|M+|D+|d+|w+|W+|Q|E|e|g+|G+|H+|h+|k+|m+|s+|S+|A|a|X|x)+$/;
+// One letter at a time: a repeat inside the repeat would take very long on a long run.
+const MOMENT_RUN = /^(?:Mo|Do|do|Qo|wo|Wo|[YMDdwWQEegGHhkmsSAaXx])+$/;
 // ...but it counts as one only when it holds a real date part (a doubled date
 // token, or a lone D, M or Y as in "M-D"), so a fixed name whose letters happen to
 // be tokens ("Mass", "Plan A") stays a fixed name.
