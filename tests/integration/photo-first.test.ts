@@ -10,9 +10,12 @@ import { SyncState } from '@/sync/sync-state';
 import type { ScanListing, ScanReference, SyncBackend } from '@/sync/sync-backend';
 import type { ScanFile } from '@/validation/scan-file-schema';
 import { ErrorHandler } from '@/errors/error-handler';
+import { createSyncError } from '@/errors/sync-error';
 import { STRINGS } from '@/utils/strings';
+import PaperSyncPlugin from '@/main';
+import { PaperSyncSettingTab } from '@/settings';
 import { FakeVault } from '../fake-vault';
-import { settle } from '../settle';
+import { realTick, settle } from '../settle';
 
 const NOTE = 'Daily/2026-12-23.md';
 const PHOTO = 'Attachments/papersync-scan.jpg';
@@ -42,7 +45,11 @@ const writeText = (id = 'scan', extra: object = {}): void => fs.writeFileSync(pa
 const photoArrives = (id = 'scan', bytes = `photo of ${id}`): void => fs.writeFileSync(path.join(dir, `${id}.jpg`), bytes);
 const source = (id = 'scan'): string => fs.readFileSync(path.join(dir, `${id}.json`), 'utf-8');
 const synced = (id = 'scan'): boolean => (JSON.parse(source(id)) as { synced?: boolean }).synced === true;
-const wait = (ms: number): Promise<void> => settle(new Promise((resolve) => setTimeout(resolve, ms)));
+// Long waits in bigger steps: the disk still gets its turn after each.
+async function wait(ms: number): Promise<void> {
+	const step = ms > 60_000 ? 5_000 : 1_000;
+	for (let left = ms; left > 0; left -= step) { await jest.advanceTimersByTimeAsync(Math.min(step, left)); await realTick(); }
+}
 
 beforeEach(() => {
 	jest.useFakeTimers();
@@ -188,6 +195,71 @@ describe('the photo is saved first', () => {
 	});
 });
 
+describe('attachments kept beside the note', () => {
+	const beside = { ...config, attachmentsFolder: '' };
+	const pictures = (): string[] => [...vault.binary.keys()];
+
+	it.each([
+		['./assets', 'T', 'Daily/assets/'], ['./assets', '', 'Daily/assets/'], ['./', 'T', 'Daily/'], ['.', '', 'Daily/'], ['Files', 'T', 'Files/'], ['/', '', ''],
+	])('with "%s" and the template "%s" the first photo of a day goes where the next one goes', async (setting, template, folder) => {
+		vault.attachmentSetting = setting;
+		(vault.corePlugins['daily-notes'] as { instance: { options: { template: string } } }).instance.options.template = template;
+		const { sync } = computer(undefined, beside);
+		for (const id of ['one', 'two']) { writeText(id); photoArrives(id); await sync(); }
+		expect(pictures()).toEqual([`${folder}papersync-one.jpg`, `${folder}papersync-two.jpg`]);
+	});
+
+	it('a note in the vault root', async () => {
+		vault.attachmentSetting = './';
+		(vault.corePlugins['daily-notes'] as { instance: { options: { folder: string } } }).instance.options.folder = '';
+		writeText();
+		photoArrives();
+		await computer(undefined, beside).sync();
+		expect(pictures()).toEqual(['papersync-scan.jpg']);
+	});
+
+	it('Obsidian is asked as before when its setting cannot be read', async () => {
+		vault.attachmentSetting = null;
+		writeText();
+		photoArrives();
+		await computer(undefined, beside).sync();
+		expect(pictures()).toEqual(['papersync-scan.jpg']);
+	});
+
+	it.each([['stays', ''], ['is moved by its template', 'Journal/2026-12-23.md']])('a note that is busy first and %s: one photo, however often it is tried', async (_name, moved) => {
+		vault.attachmentSetting = './assets';
+		vault.put('T.md', '# <% question %>\n');
+		const pending = new Set<string>();
+		vault.community['templater-obsidian'] = { templater: { files_with_pending_templates: pending } };
+		vault.onCreate = (file) => { if (file.path === NOTE) { pending.add(NOTE); } };
+		writeText();
+		photoArrives();
+		await computer(undefined, beside).sync();
+		expect(pictures()).toEqual(['Daily/assets/papersync-scan.jpg']);
+		if (moved) { vault.rename(NOTE, moved); }
+		vault.text.set(moved || NOTE, '# Fine\n');
+		pending.clear();
+		await wait(100_000);
+		expect(vault.text.get(moved || NOTE)).toContain('Text of scan\n\n> [!abstract]- Source\n> ![[Daily/assets/papersync-scan.jpg]]\n');
+		expect(pictures()).toEqual(['Daily/assets/papersync-scan.jpg']);
+	});
+
+	it('Obsidian quits after the text and before its name: the scan is in the note once', async () => {
+		vault.attachmentSetting = './assets';
+		writeText();
+		photoArrives();
+		const app = vault.app;
+		jest.spyOn(app.fileManager, 'processFrontMatter').mockRejectedValue(new Error('quit'));
+		const engine = new SyncEngine(new FolderBackend(dir), app, beside, new ErrorHandler(), new SyncState(''));
+		await settle(engine.forceSyncNow({ quiet: true }));
+		engine.stop();
+		fs.writeFileSync(path.join(dir, 'scan.json'), JSON.stringify(json('scan')));
+		await computer(undefined, beside).sync();
+		expect(vault.text.get(NOTE)!.split('Text of scan')).toHaveLength(2);
+		expect(vault.frontmatter(NOTE)).toEqual({ 'papersync-scans': ['scan'] });
+	});
+});
+
 describe('Add without photo', () => {
 	it('is offered once the photo is late, for exactly those, and adds their text without a Source block', async () => {
 		writeText();
@@ -197,6 +269,7 @@ describe('Add without photo', () => {
 		expect(state.snapshot.latePhotos).toEqual([]);
 		await settle(engine.addWithoutPhoto());
 		expect(vault.files.has(NOTE)).toBe(false);
+		notices = [];
 		await wait(60_000);
 		expect(state.snapshot.latePhotos).toEqual(['other', 'scan']);
 		// Each is said once: together, or one by one when their windows end a moment apart.
@@ -281,6 +354,65 @@ it.each([['no photo comes', '', false], ['nor one it can use', '../x.jpg', false
 	expect(vault.text.get(NOTE)!.includes('![[')).toBe(comes);
 });
 
+it('a scan that names no photo and cannot be written says so, and is listed until it can', async () => {
+	writeText('scan', { imageFileName: '' });
+	const app = vault.app;
+	const create = jest.spyOn(app.vault, 'create').mockRejectedValue(new Error('EACCES'));
+	const state = new SyncState('');
+	const engine = new SyncEngine(new FolderBackend(dir), app, config, new ErrorHandler(), state);
+	engines.push(engine);
+	await settle(engine.forceSyncNow({ quiet: true }));
+	await wait(90_000);
+	expect(notices).toEqual(['Failed to write note to vault']);
+	expect(state.snapshot.stuck).toEqual([{ fileName: 'scan.json', reason: 'vault_write_failed' }]);
+	create.mockRestore();
+	await wait(200_000);
+	expect(vault.text.get(NOTE)).toContain('Text of scan');
+	expect(state.snapshot.stuck).toEqual([]);
+});
+
+describe('what the status bar and Settings say', () => {
+	// The words for a state, as the plugin itself paints them.
+	function said(state: SyncState): [string, string] {
+		let bar = '';
+		const plugin = Object.assign(new PaperSyncPlugin({} as never, {} as never), { statusBarEl: { setText: (text: string) => { bar = text; } }, store: { saveDevice: () => undefined } });
+		(plugin as unknown as { onSyncStateChanged: (snapshot: unknown) => void }).onSyncStateChanged(state.snapshot);
+		const syncDesc = document.createElement('div');
+		const tab = Object.assign(Object.create(PaperSyncSettingTab.prototype) as object, {
+			plugin: { syncState: state, settings: { lastSyncAt: 0 }, syncEngine: {} }, openScans: [], shownLoss: null, getLossKey: () => '', setSyncBusy: () => undefined, syncButton: document.createElement('button'), syncDesc,
+		});
+		(tab as unknown as { updateSyncState: () => void }).updateSyncState();
+		return [bar, syncDesc.textContent ?? ''];
+	}
+
+	it('never "download" for a scan that waits for its photo', async () => {
+		writeText();
+		const { sync, state } = computer();
+		await sync();
+		expect(said(state)).toEqual(['Papersync: 1 waiting for a photo', '1 scan is waiting for its photo']);
+		await wait(120_000);
+		// Its own row says it now.
+		expect(said(state)).toEqual(['Papersync: 1 waiting for a photo', '']);
+		writeText('fresh');
+		await sync();
+		expect(said(state)).toEqual(['Papersync: 2 waiting for photos', '']);
+	});
+
+	it('and only the downloads are counted as such when there are both', async () => {
+		writeText();
+		writeText('cloud');
+		fs.writeFileSync(path.join(dir, '.cloud.jpg.icloud'), 'x');
+		const { sync, state } = computer();
+		await sync();
+		expect(state.pendingCount).toBe(2);
+		expect(said(state)).toEqual(['Papersync: 1 waiting for download', '1 scan waiting for download']);
+		photoArrives();
+		photoArrives('cloud');
+		await wait(200_000);
+		expect(said(state)).toEqual(['Papersync: synced', 'Synced']);
+	});
+});
+
 it('two computers on one vault: neither writes before the photo, and then it is in once', async () => {
 	writeText();
 	const before = vault.snapshot();
@@ -316,6 +448,7 @@ describe('Google Drive', () => {
 		opened: string[] = [];
 		photos = new Set<string>();
 		done = new Set<string>();
+		revision = 'r1';
 		constructor(readonly files: Record<string, string>) {}
 		connect(cursor = ''): SyncBackend {
 			this.cursor = cursor;
@@ -325,7 +458,7 @@ describe('Google Drive', () => {
 				photoWindowMs: 300_000,
 				setImportedScans: (read) => { imported = read; },
 				discoverUnsynced: () => Promise.resolve(Object.assign(Object.entries(this.files).filter(([, created]) => created > this.cursor).map(([id, createdTime]): ScanReference => ({
-					id, jsonPath: id, imagePath: this.photos.has(id) ? `${id}.jpg` : '', createdTime, revision: 'r1', imported: imported().has(id),
+					id, jsonPath: id, imagePath: this.photos.has(id) ? `${id}.jpg` : '', createdTime, revision: this.revision, imported: imported().has(id),
 				})), { from: this.cursor }) as ScanListing),
 				fetchScan: (ref) => { this.opened.push(ref.id); return Promise.resolve({ ...json(ref.id), synced: this.done.has(ref.id) } as unknown as ScanFile); },
 				fetchImage: (ref) => Promise.resolve(this.photos.has(ref.id) ? new ArrayBuffer(8) : null),
@@ -359,6 +492,54 @@ describe('Google Drive', () => {
 		await again.sync();
 		expect(vault.text.get(NOTE)).toContain(WHOLE);
 		expect(drive.cursor).toBe(at(10));
+	});
+
+	it('does not open scans again that another vault imported, however long one waits, until their file changes', async () => {
+		const drive = new Drive({ scan: at(8), theirs: at(9) });
+		drive.photos = new Set(['theirs']);
+		drive.done.add('theirs');
+		const { state, sync } = computer(drive.connect());
+		const statuses = new Set<string>();
+		await sync();
+		state.subscribe((snapshot) => { statuses.add(snapshot.status); });
+		for (let poll = 0; poll < 10; poll++) { await sync(); await wait(30_000); }
+		expect(drive.opened).toEqual(['scan', 'theirs']);
+		expect([...statuses]).toEqual(['synced']);
+		// Its mark was taken off there, to have it imported again.
+		drive.done.delete('theirs');
+		drive.revision = 'r2';
+		await sync();
+		expect(vault.text.get(NOTE)).toContain('Text of theirs');
+	});
+
+	it('one failed look for a late photo is not an error yet, the third in a row is, and a lost sign-in at once', async () => {
+		const drive = new Drive({ scan: at(9) });
+		const backend = drive.connect();
+		const { engine, state, sync } = computer(backend);
+		await sync();
+		await jest.advanceTimersByTimeAsync(3_600_000);
+		const listed = jest.spyOn(backend, 'discoverUnsynced');
+		const offline = createSyncError('network_timeout', 'net::ERR_NETWORK_CHANGED');
+		listed.mockRejectedValueOnce(offline);
+		await jest.advanceTimersByTimeAsync(610_000);
+		expect([listed.mock.calls.length, state.status]).toEqual([1, 'synced']);
+		await jest.advanceTimersByTimeAsync(600_000); // works again
+		listed.mockRejectedValue(offline);
+		await jest.advanceTimersByTimeAsync(1_200_000);
+		expect(state.status).toBe('synced');
+		await jest.advanceTimersByTimeAsync(600_000);
+		expect(state.status).toBe('error');
+		listed.mockRestore();
+		await sync();
+		expect(state.status).toBe('synced');
+		jest.spyOn(backend, 'discoverUnsynced').mockRejectedValueOnce(createSyncError('permission_denied', 'no'));
+		await sync();
+		expect(state.status).toBe('error');
+		// Asked by the user: the answer is not held back.
+		await sync();
+		jest.spyOn(backend, 'discoverUnsynced').mockRejectedValueOnce(offline);
+		await settle(engine.addWithoutPhoto());
+		expect(state.status).toBe('error');
 	});
 
 	it('says nothing is waiting any more once the scan was removed there', async () => {

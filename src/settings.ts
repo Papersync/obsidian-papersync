@@ -318,7 +318,7 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 		if (!this.syncButton || !this.syncDesc) {
 			return;
 		}
-		const { status, pendingCount, emptySource, stuck, latePhotos } = this.plugin.syncState.snapshot;
+		const { status, pendingCount, emptySource, stuck, latePhotos, waitingForPhoto } = this.plugin.syncState.snapshot;
 		const isBusy = status === 'syncing';
 
 		this.setSyncBusy(isBusy);
@@ -328,8 +328,10 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 			? `Last sync ${new Date(lastSyncAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
 			: '';
 		// Not "Synced" above a list of scans that did not import, nor the same count twice.
-		const downloads = pendingCount - latePhotos.length;
-		const state = downloads > 0 ? STRINGS.SETTINGS_WAITING(downloads) : stuck.length + latePhotos.length > 0 ? '' : 'Synced';
+		const downloads = pendingCount - waitingForPhoto;
+		const state = downloads > 0
+			? STRINGS.SETTINGS_WAITING(downloads)
+			: stuck.length + latePhotos.length > 0 ? '' : waitingForPhoto > 0 ? STRINGS.SETTINGS_PHOTO_TITLE(waitingForPhoto) : 'Synced';
 		const syncedText = [state, lastSync].filter((t) => t !== '').join('. ');
 		const statusText = isBusy
 			? `Syncing (${pendingCount} pending)...`

@@ -107,6 +107,9 @@ export class NoteCreator {
 	// The template last reported as unreadable: a backlog of thirty days says it once.
 	private reportedTemplate: string | null = null;
 	private readonly writtenTo = new Set<TFile>();
+	// Where the photo of a scan that is not in its note yet goes: every try uses the same file,
+	// also when a template moves the note meanwhile.
+	private readonly photoFolders = new Map<string, string>();
 
 	constructor(app: App, vault: Vault, config: NoteCreatorConfig) {
 		this.app = app;
@@ -156,9 +159,13 @@ export class NoteCreator {
 		// no embed (stripped below).
 		let imagePath = '';
 		if (photo !== null) {
-			imagePath = typeof photo === 'string' ? photo : await saveImageToVault(
-				this.vault, photo, await this.resolveAttachmentsFolder(config.attachmentsFolder, scanId, target?.path ?? notePath), scanId
-			);
+			if (typeof photo === 'string') {
+				imagePath = photo;
+			} else {
+				const folder = this.photoFolders.get(scanId) ?? await this.resolveAttachmentsFolder(config.attachmentsFolder, scanId, target?.path ?? notePath);
+				this.photoFolders.set(scanId, folder);
+				imagePath = await saveImageToVault(this.vault, photo, folder, scanId);
+			}
 		}
 
 		// Ensure the FULL parent path: the file name itself can contain '/' (e.g. a
@@ -199,6 +206,7 @@ export class NoteCreator {
 		if (!target) {
 			const created = await this.vault.create(notePath, wholeNote());
 			this.writtenTo.add(created);
+			this.photoFolders.delete(scanId);
 			logger.info(`Created new note ${notePath} for scan ${scanId}`);
 			await list(created, '');
 			return { note: created, added: true, photo: imagePath };
@@ -234,6 +242,7 @@ export class NoteCreator {
 			return trimmed === '' ? wholeNote() : `${trimmed}\n\n${besideOpenDivider(content, render(hasBody(trimmed)))}`;
 		});
 		this.writtenTo.add(target);
+		this.photoFolders.delete(scanId);
 		if (!listed) {await list(target, content);}
 		logger.info(added ? `Appended scan ${scanId} to ${target.path}` : `Scan ${scanId} is already in ${target.path}, not appending it again`);
 		return { note: target, added, photo: imagePath };
@@ -320,6 +329,19 @@ export class NoteCreator {
 		}
 	}
 
+	// Obsidian answers with the vault root for a note that does not exist yet. When its setting
+	// keeps attachments beside the note, the folder is worked out here in the same way. Null
+	// when it does not, or cannot be read (it has no public API): then Obsidian is asked.
+	private folderBeside(notePath: string): string | null {
+		const { getConfig } = this.vault as unknown as { getConfig?: (key: string) => unknown };
+		const setting = typeof getConfig === 'function' ? getConfig.call(this.vault, 'attachmentFolderPath') : null;
+		if (typeof setting !== 'string' || !/^\.(?:\/|$)/.test(setting)) {
+			return null;
+		}
+		const folder = [notePath.slice(0, Math.max(0, notePath.lastIndexOf('/'))), setting.slice(2)].filter((part) => part !== '').join('/');
+		return folder === '' ? '' : normalizePath(folder);
+	}
+
 	// Where scan images are saved. A user override is used verbatim; otherwise mirror
 	// Obsidian's own attachment location (via the public FileManager API — sanitized and
 	// cross-platform). We reuse our own stable filename below, so take only the directory;
@@ -334,6 +356,10 @@ export class NoteCreator {
 		const override = folderPattern(setting);
 		if (override) {
 			return override;
+		}
+		const beside = this.vault.getAbstractFileByPath(notePath) === null ? this.folderBeside(notePath) : null;
+		if (beside !== null) {
+			return beside;
 		}
 		const obsidianPath = await this.app.fileManager.getAvailablePathForAttachment(
 			`${attachmentBaseName(scanId)}.jpg`,

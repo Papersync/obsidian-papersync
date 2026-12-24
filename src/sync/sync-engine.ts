@@ -79,6 +79,9 @@ export class SyncEngine {
 	// they must not count toward the "syncing N" notice. In memory only: it never
 	// skips a fetch, the JSON's synced flag still decides what imports.
 	private syncedThisSession = new Set<string>();
+	// Those whose own file says that they are imported (elsewhere, or into a note that is
+	// gone), with its revision: not opened again until it changes.
+	private readonly seenSynced = new Map<string, string>();
 	// When a file that did not come down was last tried, as a running number. The one
 	// tried longest ago goes first, so the passes go round all of them.
 	private missedDownloads = new Map<string, number>();
@@ -212,6 +215,11 @@ export class SyncEngine {
 				}
 			}
 		} catch (err) {
+			// Nobody asked, and the next poll comes soon: one failure is not news yet.
+			if (quiet && this.backend.polls) {
+				this.handlePollFailure(err);
+				return;
+			}
 			// Classify to surface the real reason (the Drive API body, a token issue,
 			// etc.) instead of a generic "error", both to the user and for debugging.
 			// The log always keeps the raw detail; stateMessageFor() decides what the
@@ -243,7 +251,8 @@ export class SyncEngine {
 			const photoMissing = (ref: ScanReference): boolean => downloadImages && ref.imagePath === '' && !this.withoutPhoto.has(ref.id);
 			// Known to wait, and nothing about them changed: not opened again.
 			const waiting = open.filter((ref) => photoMissing(ref) && this.photoWait.isUnchanged(ref));
-			const unsyncedRefs = open.filter((ref) => !this.written.has(ref.id) && !waiting.includes(ref)).sort((a, b) => {
+			const isDone = (ref: ScanReference): boolean => this.written.has(ref.id) || (ref.revision !== undefined && this.seenSynced.get(ref.id) === ref.revision);
+			const unsyncedRefs = open.filter((ref) => !isDone(ref) && !waiting.includes(ref)).sort((a, b) => {
 				// Order by createdTime so the persisted cursor can advance as a
 				// contiguous high-water mark (see earliestFailureTime below). Refs
 				// without a createdTime (folder backend) keep a stable id order, after the
@@ -299,7 +308,7 @@ export class SyncEngine {
 			// (saveProgress).
 			let earliestFailureTime = waiting.reduce<string | null>((time, ref) => earlier(time, ref.createdTime), null);
 			// Scans a note already lists are behind us without having been opened.
-			const processedTimes = refs.filter((ref) => ref.imported || this.written.has(ref.id)).flatMap((ref) => ref.createdTime ?? []);
+			const processedTimes = refs.filter((ref) => ref.imported || isDone(ref)).flatMap((ref) => ref.createdTime ?? []);
 			let missedInARow = 0;
 
 			batches: for (let i = 0; i < unsyncedRefs.length; i += BATCH_SIZE) {
@@ -329,6 +338,7 @@ export class SyncEngine {
 							const scanFile = await this.backend.fetchScan(ref);
 
 							if (scanFile.synced) {
+								if (ref.revision !== undefined) {this.seenSynced.set(ref.id, ref.revision);}
 								this.pendingNetwork.delete(ref.id);
 								this.photoWait.complete(ref.id);
 								logger.info(`Scan ${ref.id} already synced, skipping`);
@@ -345,6 +355,8 @@ export class SyncEngine {
 								this.pendingNetwork.delete(ref.id);
 								return 'waiting-image';
 							}
+							// Decided: a try that fails does not start to wait again.
+							if (downloadImages && image === null) {this.withoutPhoto.add(ref.id);}
 							const { note, added, photo } = await this.noteCreator.createOrAppend(scanFile, image, ref.id);
 							this.written.add(ref.id);
 							// Also when the note held it already: what was seen there may be old.
@@ -429,7 +441,7 @@ export class SyncEngine {
 
 			this.saveProgress(processedTimes, earliestFailureTime);
 			const late = this.photoWait.overdue;
-			this.state.setOpen(this.stuck.list, late);
+			this.state.setOpen(this.stuck.list, late, this.photoWait.count);
 			const saidLate = this.sayLate(late);
 
 			if (addedTo.length > 0) {
@@ -512,7 +524,7 @@ export class SyncEngine {
 	private async nothingListed(listing: ScanListing): Promise<void> {
 		this.forgetUnlisted(listing, []);
 		this.saveProgress([], null);
-		this.state.setOpen(this.stuck.list, []);
+		this.state.setOpen(this.stuck.list, [], 0);
 		await this.markAgain();
 	}
 
@@ -629,7 +641,7 @@ export class SyncEngine {
 	/** Add without photo in Settings: the text of every scan whose photo is late, as it is. */
 	async addWithoutPhoto(): Promise<void> {
 		for (const id of this.photoWait.overdue) {this.withoutPhoto.add(id);}
-		await this.forceSyncNow({ quiet: true });
+		await this.forceSyncNow();
 	}
 
 	// A background poll failed (the backend reports only while running, so never

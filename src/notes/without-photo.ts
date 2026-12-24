@@ -20,14 +20,16 @@ function withoutPhoto(line: string): string | null {
 
 /**
  * The lines of a scan that has no photo. A callout that was there for the photo alone goes
- * as a whole: without content, Obsidian shows it as a bare bar that can't be folded.
+ * as a whole: without content, Obsidian shows it as a bare bar that can't be folded. Not
+ * when its title was filled in for this scan: that would lose what it says.
  */
 export function renderWithoutPhoto(template: string, context: TemplateContext): string[] {
 	const lines = renderTemplate(template, { ...context, ps_image_file: PHOTO }).split('\n');
+	const written = new Set(template.split('\n'));
 	const kept: string[] = [];
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i]!;
-		if (CALLOUT_TITLE.test(line)) {
+		if (CALLOUT_TITLE.test(line) && written.has(line)) {
 			let end = i + 1;
 			while (QUOTED.test(lines[end] ?? '')) {end++;}
 			const inside = lines.slice(i + 1, end).filter((quoted) => !/^[ \t>]*$/.test(quoted));

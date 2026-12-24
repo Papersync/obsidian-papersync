@@ -15,6 +15,8 @@ export interface SyncStateSnapshot {
 	stuck: StuckScan[];
 	/** Scans whose photo is late, by id. */
 	latePhotos: string[];
+	/** All that wait for their photo, late or not. They count as pending too. */
+	waitingForPhoto: number;
 }
 
 type SyncStateListener = (snapshot: SyncStateSnapshot) => void;
@@ -29,6 +31,7 @@ export class SyncState {
 	private _emptySource: EmptySource | null = null;
 	private _stuck: StuckScan[] = [];
 	private _latePhotos: string[] = [];
+	private _waitingForPhoto = 0;
 	private listeners: SyncStateListener[] = [];
 
 	constructor(lastSyncTimestamp: string) {
@@ -56,6 +59,7 @@ export class SyncState {
 			emptySource: this._emptySource,
 			stuck: this._stuck,
 			latePhotos: this._latePhotos,
+			waitingForPhoto: this._waitingForPhoto,
 		};
 	}
 
@@ -87,10 +91,11 @@ export class SyncState {
 
 	// The scans that did not import: failed, or without their photo. Listeners hear about
 	// a change only.
-	setOpen(stuck: StuckScan[], latePhotos: string[]): void {
-		if (JSON.stringify([stuck, latePhotos]) === JSON.stringify([this._stuck, this._latePhotos])) {return;}
+	setOpen(stuck: StuckScan[], latePhotos: string[], waitingForPhoto: number): void {
+		if (JSON.stringify([stuck, latePhotos, waitingForPhoto]) === JSON.stringify([this._stuck, this._latePhotos, this._waitingForPhoto])) {return;}
 		this._stuck = stuck;
 		this._latePhotos = latePhotos;
+		this._waitingForPhoto = waitingForPhoto;
 		this.notify();
 	}
 

@@ -37,10 +37,11 @@ const SAVE_RETRY_MS = 10_000;
 const FILE_CHECKS = 360;
 
 // "Synced" only when nothing is left out.
-function doneText({ stuck, latePhotos, pendingCount }: SyncStateSnapshot): string {
+function doneText({ stuck, waitingForPhoto, pendingCount }: SyncStateSnapshot): string {
 	if (stuck.length > 0) {return STRINGS.STATUS_STUCK(stuck.length);}
-	if (latePhotos.length > 0 && latePhotos.length === pendingCount) {return STRINGS.STATUS_WAITING_FOR_PHOTO(pendingCount);}
-	return pendingCount > 0 ? STRINGS.STATUS_WAITING(pendingCount) : STRINGS.STATUS_SYNCED;
+	const downloads = pendingCount - waitingForPhoto;
+	if (downloads > 0) {return STRINGS.STATUS_WAITING(downloads);}
+	return waitingForPhoto > 0 ? STRINGS.STATUS_WAITING_FOR_PHOTO(waitingForPhoto) : STRINGS.STATUS_SYNCED;
 }
 
 // A read-through view of the committed settings, so the engine always sees the
@@ -196,8 +197,11 @@ export default class PaperSyncPlugin extends Plugin {
 	// note with a half-typed template or into a half-typed folder, then mark the
 	// scan synced for good.
 	commitSettings(): void {
+		const savedPhotos = this.committed.downloadImages;
 		Object.assign(this.committed, this.settings, this.store.heldValues);
 		this.driveBackend?.reschedule();
+		// Nothing waits for its photo any more: the text goes in now, not at the next look.
+		if (savedPhotos && !this.committed.downloadImages) {void this.syncEngine?.forceSyncNow({ quiet: true });}
 	}
 
 	// A finished edit: used from the next scan on, and shared with the vault. Another

@@ -87,8 +87,10 @@ describe('A scan waits for its photo', function () {
 	it('changes nothing in the vault until the photo is there, then the scan comes by itself, whole', async () => {
 		const before = await vaultNow();
 		const { id, note, photo, body } = newScan();
-		await browser.waitUntil(async () => (await statusBar()) === 'Papersync: 1 waiting for a photo', { timeout: 15_000, interval: 200, timeoutMsg: 'the status bar never said that a photo is late' });
-		expect((await notices()).filter((n) => n.includes('waiting for its photo'))).toEqual(['Papersync: 1 scan is waiting for its photo. See the Papersync settings']);
+		await browser.waitUntil(async () => (await statusBar()) === 'Papersync: 1 waiting for a photo', { timeout: 15_000, interval: 200, timeoutMsg: 'the status bar never said that a scan waits for its photo' });
+		const late = async (): Promise<string[]> => (await notices()).filter((n) => n.includes('waiting for its photo'));
+		await browser.waitUntil(async () => (await late()).length > 0, { timeout: 15_000, interval: 200, timeoutMsg: 'nothing was said about the late photo' });
+		expect(await late()).toEqual(['Papersync: 1 scan is waiting for its photo. See the Papersync settings']);
 		// An empty file is a photo that is still to come.
 		photoArrives(id, Buffer.alloc(0));
 		await syncNow();

@@ -23,7 +23,7 @@ describe('FolderBackend.fetchImage', () => {
 
 	it('returns the file contents as an ArrayBuffer', async () => {
 		const imagePath = path.join(tmp, 'scan.jpg');
-		fs.writeFileSync(imagePath, Buffer.from([0xff, 0xd8, 0xff, 0xe0])); // JPEG SOI
+		fs.writeFileSync(imagePath, Buffer.from([0xff, 0xd8, 0xff, 0xd9])); // the start and the end of a JPEG
 
 		const buf = await backend.fetchImage({ id: 'scan', jsonPath: '', imagePath });
 		expect(buf.byteLength).toBe(4);
@@ -39,6 +39,31 @@ describe('FolderBackend.fetchImage', () => {
 		fs.appendFileSync(imagePath, ' and the rest');
 		await expect(reading).resolves.toBeNull();
 		await expect(backend.fetchImage(ref)).resolves.toHaveProperty('byteLength', 23);
+	});
+
+	describe('a copy that pauses half way', () => {
+		const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(5000, 7), Buffer.from([0xff, 0xd9])]);
+		const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(5000, 7), Buffer.from([0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82])]);
+		const ago = async (bytes: Buffer, ms: number): Promise<number | null> => {
+			const imagePath = path.join(tmp, 'scan.jpg');
+			fs.writeFileSync(imagePath, bytes);
+			const time = new Date(Date.now() - ms);
+			fs.utimesSync(imagePath, time, time);
+			return (await backend.fetchImage({ id: 'scan', jsonPath: '', imagePath }))?.byteLength ?? null;
+		};
+
+		it.each([['JPEG', jpeg], ['PNG', png]])('is not the whole %s yet, until its end is there', async (_name, whole) => {
+			expect(await ago(whole.subarray(0, 3000), 5_000)).toBeNull();
+			expect(await ago(Buffer.concat([whole.subarray(0, 3000), Buffer.alloc(whole.length - 3000)]), 5_000)).toBeNull();
+			expect(await ago(whole, 5_000)).toBe(whole.length);
+			expect(await ago(Buffer.concat([whole, Buffer.alloc(100)]), 5_000)).toBe(whole.length + 100);
+		});
+
+		it('an older file is taken as it is, also one whose time is wrong, and so is a picture of another kind', async () => {
+			expect(await ago(jpeg.subarray(0, 3000), 10 * 60_000)).toBe(3000);
+			expect(await ago(jpeg.subarray(0, 3000), -86_400_000)).toBe(3000);
+			expect(await ago(Buffer.alloc(3000, 7), 5_000)).toBe(3000);
+		});
 	});
 
 	it('a photo that comes down from the cloud only while it is asked for is used', async () => {

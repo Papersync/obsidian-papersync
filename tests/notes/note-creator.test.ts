@@ -557,6 +557,14 @@ describe('NoteCreator', () => {
 			expect(content).toBe(marked('# Test Notes\n\nSome content here.\n![[other.png|300]]\n'));
 		});
 
+		it.each([
+			['> [!note]+ {{ps_markdown}}\n> ![[{{ps_image_file}}]]\n', 'Buy milk', '> [!note]+ Buy milk\n'],
+			['> [!note]+ {{ps_title}}, {{ps_scan_time}}\n> ![[{{ps_image_file}}]]\n\n{{ps_markdown}}\n', 'Buy milk', '> [!note]+ Shopping, 2:30 PM\n\nBuy milk\n'],
+			['{{ps_markdown}}\n\n> [!abstract]- Source\n>\n> ![[{{ps_image_file}}]]\n', 'Buy milk', 'Buy milk\n'],
+		])('drops the callout of the photo only when its title says nothing about the scan: %j', async (template, markdown, expected) => {
+			expect(await renderWithoutPhoto(template, makeScanFile({ markdown, title: 'Shopping' }))).toBe(expected);
+		});
+
 		it('keeps the scan text when the template only places the photo', async () => {
 			const content = await renderWithoutPhoto('![[{{ps_image_file}}]]\n');
 

@@ -14,6 +14,8 @@ export class FakeVault {
 	cacheReady = true;
 	/** Paths whose content was read, to prove what was not opened. */
 	readonly reads: string[] = [];
+	/** Obsidian's "Default location for new attachments". null: this version does not say. */
+	attachmentSetting: string | null = '/';
 	/** Obsidian's storage for this vault on this computer. */
 	storage: Record<string, unknown> = {};
 	/** How many bytes of a photo reach the disk (all of them when not set). */
@@ -87,6 +89,7 @@ export class FakeVault {
 				return Promise.resolve();
 			},
 			modifyBinary: (file: TFile, data: ArrayBuffer) => { this.binary.set(file.path, data.slice(0, this.diskFull ?? data.byteLength)); return Promise.resolve(); },
+			getConfig: (key: string) => (key === 'attachmentFolderPath' && this.attachmentSetting !== null ? this.attachmentSetting : undefined),
 			createFolder: (path: string) => { this.folders.push(path); return Promise.resolve(); },
 			adapter: { stat: (path: string) => Promise.resolve(this.binary.has(path) ? { size: this.binary.get(path)!.byteLength } : null) },
 			process: (file: TFile, fn: (data: string) => string) => {
@@ -109,6 +112,13 @@ export class FakeVault {
 					[link, `${link}.md`].some((l) => f.path === l || f.path.endsWith(`/${l}`))) ?? null,
 			},
 			fileManager: {
+				// As Obsidian 1.13.4 to 1.16.2 do it: a note that does not exist counts as the vault root.
+				getAvailablePathForAttachment: (name: string, notePath: string) => {
+					const setting = this.attachmentSetting ?? './';
+					const parent = this.files.has(notePath) ? notePath.slice(0, Math.max(0, notePath.lastIndexOf('/'))) : '';
+					const folder = setting.startsWith('.') ? `${parent}/${setting.slice(2)}` : setting;
+					return Promise.resolve([...folder.split('/').filter(Boolean), name].join('/'));
+				},
 				// As Obsidian 1.13.4 and 1.16.2 do it: whatever is no object becomes {}, and the
 				// whole block is written anew. A list keeps its items and nothing else.
 				processFrontMatter: (file: TFile, fn: (fm: Record<string, unknown>) => void) => {
