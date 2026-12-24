@@ -85,7 +85,7 @@ describe('getDailyNotesConfig', () => {
 		// `'internalPlugins' in app` is true, but the value is null, so
 		// `internalPlugins?.getPluginById(...)` must short-circuit to defaults.
 		const config = getDailyNotesConfig({ internalPlugins: null } as any);
-		expect(config).toEqual({ enabled: false, folder: '', format: 'YYYY-MM-DD' });
+		expect(config).toEqual({ enabled: false, folder: '', format: 'YYYY-MM-DD', template: '' });
 	});
 
 	it('reads folder and format from daily notes plugin', () => {
@@ -93,12 +93,12 @@ describe('getDailyNotesConfig', () => {
 			internalPlugins: {
 				getPluginById: (id: string) =>
 					id === 'daily-notes'
-						? { enabled: true, instance: { options: { folder: 'Journal', format: 'YYYY/MM/DD' } } }
+						? { enabled: true, instance: { options: { folder: 'Journal', format: 'YYYY/MM/DD', template: 'T/Daily' } } }
 						: null,
 			},
 		};
 		const config = getDailyNotesConfig(mockApp as any);
-		expect(config).toEqual({ enabled: true, folder: 'Journal', format: 'YYYY/MM/DD' });
+		expect(config).toEqual({ enabled: true, folder: 'Journal', format: 'YYYY/MM/DD', template: 'T/Daily' });
 	});
 
 	it('strips trailing slashes from folder', () => {
@@ -147,7 +147,7 @@ describe('getDailyNotesConfig', () => {
 			},
 		};
 		const config = getDailyNotesConfig(mockApp as any);
-		expect(config).toEqual({ enabled: false, folder: '', format: 'YYYY-MM-DD' });
+		expect(config).toEqual({ enabled: false, folder: '', format: 'YYYY-MM-DD', template: '' });
 	});
 
 	it('reports Obsidian\'s own defaults (vault root) when enabled without options', () => {
@@ -157,7 +157,7 @@ describe('getDailyNotesConfig', () => {
 			},
 		};
 		const config = getDailyNotesConfig(mockApp as any);
-		expect(config).toEqual({ enabled: true, folder: '', format: 'YYYY-MM-DD' });
+		expect(config).toEqual({ enabled: true, folder: '', format: 'YYYY-MM-DD', template: '' });
 	});
 
 	it('falls back to default folder when options.folder is not a string', () => {

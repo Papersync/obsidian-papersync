@@ -1,0 +1,92 @@
+import { TFile, getFrontMatterInfo, parseYaml } from 'obsidian';
+import type { App } from 'obsidian';
+
+const yaml = require('js-yaml') as { dump(value: unknown): string };
+
+// A vault that keeps what is written: notes as text, their frontmatter read back from
+// that text by the metadata cache and edited in it, as in Obsidian.
+export class FakeVault {
+	readonly files = new Map<string, TFile>();
+	readonly text = new Map<string, string>();
+	readonly binary = new Map<string, ArrayBuffer>();
+	/** false: Obsidian has not read the notes yet, so the cache knows nothing. */
+	cacheReady = true;
+	/** Paths whose content was read, to prove what was not opened. */
+	readonly reads: string[] = [];
+	corePlugins: Record<string, unknown> = {};
+	community: Record<string, unknown> = {};
+
+	constructor(notes: Record<string, string> = {}) {
+		for (const [path, content] of Object.entries(notes)) { this.put(path, content); }
+	}
+
+	put(path: string, content: string): TFile {
+		const file = this.files.get(path) ?? Object.assign(new TFile(), { path, extension: path.split('.').pop() });
+		this.files.set(path, file);
+		this.text.set(path, content);
+		return file;
+	}
+
+	remove(path: string): void {
+		this.files.delete(path);
+		this.text.delete(path);
+	}
+
+	rename(from: string, to: string): void {
+		const content = this.text.get(from)!;
+		this.remove(from);
+		this.put(to, content);
+	}
+
+	frontmatter(path: string): Record<string, unknown> | undefined {
+		const info = getFrontMatterInfo(this.text.get(path) ?? '');
+		if (!info.exists) { return undefined; }
+		try {
+			return (parseYaml(info.frontmatter) ?? {}) as Record<string, unknown>;
+		} catch {
+			return undefined;
+		}
+	}
+
+	get app(): App {
+		const vault = {
+			getAbstractFileByPath: (path: string) => this.files.get(path) ?? null,
+			getMarkdownFiles: () => [...this.files.values()].filter((f) => f.path.endsWith('.md')),
+			read: (file: TFile) => { this.reads.push(file.path); return Promise.resolve(this.text.get(file.path)!); },
+			cachedRead: (file: TFile) => { this.reads.push(file.path); return Promise.resolve(this.text.get(file.path)!); },
+			readBinary: (file: TFile) => Promise.resolve(this.binary.get(file.path)!),
+			create: (path: string, content: string) => {
+				if (this.files.has(path)) { return Promise.reject(new Error('File already exists.')); }
+				return Promise.resolve(this.put(path, content));
+			},
+			createBinary: (path: string, data: ArrayBuffer) => { this.put(path, ''); this.binary.set(path, data); return Promise.resolve(); },
+			createFolder: () => Promise.resolve(),
+			process: (file: TFile, fn: (data: string) => string) => {
+				const next = fn(this.text.get(file.path)!);
+				this.text.set(file.path, next);
+				return Promise.resolve(next);
+			},
+		};
+		return {
+			vault,
+			internalPlugins: { getPluginById: (id: string) => this.corePlugins[id] ?? null },
+			plugins: { enabledPlugins: new Set(Object.keys(this.community)), getPlugin: (id: string) => this.community[id] ?? null },
+			metadataCache: {
+				getFileCache: (file: TFile) => (this.cacheReady ? { frontmatter: this.frontmatter(file.path) } : null),
+				getFirstLinkpathDest: (link: string) => [...this.files.values()].find((f) =>
+					[link, `${link}.md`].some((l) => f.path === l || f.path.endsWith(`/${l}`))) ?? null,
+			},
+			fileManager: {
+				processFrontMatter: (file: TFile, fn: (fm: Record<string, unknown>) => void) => {
+					const content = this.text.get(file.path)!;
+					const info = getFrontMatterInfo(content);
+					const fm = (info.exists ? parseYaml(info.frontmatter) ?? {} : {}) as Record<string, unknown>;
+					fn(fm);
+					const body = info.exists ? content.slice(info.contentStart) : content;
+					this.text.set(file.path, Object.keys(fm).length > 0 ? `---\n${yaml.dump(fm)}---\n${body}` : body);
+					return Promise.resolve();
+				},
+			},
+		} as unknown as App;
+	}
+}

@@ -1,4 +1,4 @@
-import { App, Vault, TFile, getFrontMatterInfo, normalizePath, parseYaml } from 'obsidian';
+import { App, Notice, Vault, TFile, getFrontMatterInfo, normalizePath, parseYaml } from 'obsidian';
 import { scanTitle } from '@papersync/scan-format';
 import { renderTemplate } from '@/notes/template-engine';
 import { MAX_SUMMARY_CHARS, MAX_TITLE_CHARS, clampLength, neutralizeMarkdown } from '@/notes/untrusted-text';
@@ -6,10 +6,13 @@ import type { TemplateContext } from '@/notes/template-engine';
 import { attachmentBaseName, saveImageToVault } from '@/notes/image-handler';
 import type { ScanFile } from '@/validation/scan-file-schema';
 import { getDailyNotesConfig, momentOf } from '@/utils/daily-notes';
+import type { DailyNotesConfig } from '@/utils/daily-notes';
 import { folderPattern, resolveNotePath } from '@/notes/scan-destination';
 import type { SaveTo } from '@/notes/scan-destination';
+import { dailyNoteStart, hasBody } from '@/notes/daily-template';
 import { ensureFolderExists } from '@/utils/vault';
 import { logger } from '@/utils/logger';
+import { STRINGS } from '@/utils/strings';
 
 // The plugin-owned frontmatter list of scan ids already written into a note. The
 // import checks it before appending, so a scan whose "synced" flag could not be
@@ -83,6 +86,8 @@ export class NoteCreator {
 	private app: App;
 	private vault: Vault;
 	readonly config: NoteCreatorConfig;
+	// The template last reported as unreadable: a backlog of thirty days says it once.
+	private reportedTemplate: string | null = null;
 
 	constructor(app: App, vault: Vault, config: NoteCreatorConfig) {
 		this.app = app;
@@ -123,6 +128,8 @@ export class NoteCreator {
 		const existingFile = this.vault.getAbstractFileByPath(notePath);
 		// Only a file (not a folder) at this path counts as an append target.
 		const isAppend = existingFile instanceof TFile;
+		// A daily note that has to be created starts from the user's own template.
+		const start = existingFile === null ? await this.noteStart(notePath, createdDate, dailyConfig) : '';
 
 		// Save the scan image now that notePath is known (Obsidian's note-relative
 		// attachment mode needs it). Empty imagePath => no embed (stripped below).
@@ -149,7 +156,7 @@ export class NoteCreator {
 			// '***' (not '---') as the divider: it renders as the same horizontal rule but
 			// is never parsed as a setext heading underline or YAML frontmatter fence, so it
 			// stays safe wherever the user places {{ps_separator}} in their template.
-			ps_separator: isAppend ? '***' : '',
+			ps_separator: isAppend || hasBody(start) ? '***' : '',
 		};
 
 		let rendered = renderTemplate(config.templateString, context);
@@ -209,13 +216,23 @@ export class NoteCreator {
 			}
 			logger.info(`Appended scan ${scanId} to ${notePath}`);
 		} else {
-			target = await this.vault.create(notePath, wholeNote);
+			// Template and scan in one write: the note is never there with only one of them.
+			target = await this.vault.create(notePath, start === '' ? wholeNote : `${start}\n\n${rendered}`);
 			logger.info(`Created new note ${notePath} for scan ${scanId}`);
 		}
 
 		await this.listScan(target, scanId);
 
 		return { path: notePath, added: true };
+	}
+
+	private async noteStart(notePath: string, date: Date, daily: DailyNotesConfig): Promise<string> {
+		const { text, unreadable } = await dailyNoteStart(this.app, notePath, date, daily);
+		if (unreadable !== null && unreadable !== this.reportedTemplate) {
+			new Notice(STRINGS.NOTICE_DAILY_TEMPLATE(unreadable), 10_000);
+		}
+		this.reportedTemplate = unreadable;
+		return text;
 	}
 
 	// Adds the id to the note's papersync-scans list: every other property is kept,

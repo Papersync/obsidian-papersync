@@ -30,6 +30,7 @@ export const STRINGS = {
 	NOTICE_SETTINGS_UNREADABLE: "Papersync can't read its settings file. The vault may still be syncing. Nothing is imported until the file can be read or you connect your scans again.",
 	NOTICE_SETTINGS_KEPT: (path: string) => `Papersync's settings file could not be read, so it was replaced. The old one is kept as ${path}`,
 	NOTICE_NOTHING_NEW: 'Papersync: all synced, nothing new',
+	NOTICE_DAILY_TEMPLATE: (template: string) => `Papersync couldn't read your daily note template "${template}", so the new note starts without it. The scan is in the note.`,
 	NOTICE_SOURCE_EMPTY: (empty: EmptySource) => `Papersync: ${SOURCE_EMPTY[empty]}`,
 	NOTICE_NOTHING_NEW_SKIPPED: (count: number) => `Papersync: nothing new. ${count} scan ${count === 1 ? "file can't" : "files can't"} be imported`,
 	NOTICE_WAITING_FOR_DOWNLOAD: (count: number) => `Papersync: ${count} ${count === 1 ? 'scan' : 'scans'} waiting for download`,
