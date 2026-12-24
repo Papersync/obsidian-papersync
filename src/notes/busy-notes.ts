@@ -29,19 +29,21 @@ export class BusyNotes {
 	// What a note was called when it was made. A template can move or rename its own note,
 	// and Templater goes on calling it by that name until it is done.
 	private readonly madeAs = new WeakMap<TFile, string>();
-	// Notes that were moved that way, by the path they were made under.
-	private readonly moved = new Map<string, TFile>();
+	// Notes made from a template, by that name: until they have settled once, and after that
+	// only those their own template moved.
+	private readonly byName = new Map<string, TFile>();
 
 	constructor(private readonly app: App) {}
 
-	/** The note made under this path, when its own template moved it away. */
+	/** The note made under this path, wherever its own template moved it. */
 	movedFrom(path: string): TFile | null {
-		const file = this.moved.get(path);
+		const file = this.byName.get(path);
 		return file && this.app.vault.getAbstractFileByPath(file.path) === file ? file : null;
 	}
 
 	made(file: TFile): void {
 		this.madeAs.set(file, file.path);
+		this.byName.set(file.path, file);
 	}
 
 	/** Resolves once the note may be written. Throws `note_busy` when that takes too long. */
@@ -52,8 +54,6 @@ export class BusyNotes {
 		let free = 1;
 		for (let i = 1; ; i++) {
 			free = this.isBusy(file) ? 0 : free + 1;
-			const madeAs = this.madeAs.get(file);
-			if (madeAs !== undefined && madeAs !== file.path) {this.moved.set(madeAs, file);}
 			if (free > 1) {break;}
 			if (i >= tries) {
 				this.waitedFor.add(file);
@@ -62,6 +62,8 @@ export class BusyNotes {
 			await new Promise((resolve) => window.setTimeout(resolve, POLL_MS));
 		}
 		this.waitedFor.delete(file);
+		// Where it is now is where its template wanted it. Later moves are the user's.
+		if (this.byName.get(file.path) === file) {this.byName.delete(file.path);}
 	}
 
 	/**

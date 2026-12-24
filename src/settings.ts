@@ -459,7 +459,12 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 			folderType,
 		});
 		// startSync re-runs the first-setup choice of where scans go (saveTo is '').
-		if (setupComplete) {await this.plugin.startSync();}
+		if (setupComplete) {
+			await this.plugin.startSync();
+		} else if (this.plugin.isWaitingForSettings) {
+			// Saving that choice replaces a damaged settings file, and the connection is back.
+			await this.plugin.resolveScanDestination();
+		}
 		new Notice('Settings reset (account kept)');
 		this.refresh();
 	}

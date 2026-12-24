@@ -69,8 +69,9 @@ export function renderWithoutPhoto(template: string, context: TemplateContext): 
 const TASK_BOX = /^((?:[ \t]*>)*[ \t]*(?:[-*+]|\d+[.)])[ \t]+\[).(?=\])/;
 const TASK_DONE_DATE = / ✅ \d{4}-\d{2}-\d{2}$/;
 
-/** The line without what ticking its task changes. */
+/** The line without what ticking its task changes. Below an open divider "---" is written as "***". */
 export function comparable(line: string): string {
+	if (/^(?:---|\*\*\*)[ \t]*$/.test(line)) {return '---';}
 	return line.replace(TASK_BOX, '$1 ').replace(TASK_DONE_DATE, '');
 }
 

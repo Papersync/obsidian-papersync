@@ -579,6 +579,22 @@ describe('a file that syncs late', () => {
 		expect(vault.data.templateString).toBe('STEP 2');
 	});
 
+	it('and once that is settled, what the other computer switches off and on again stays on', async () => {
+		const vault = new Vault();
+		vault.file = { ...FILE_018, downloadImages: true };
+		const a = await new Computer(vault).start();
+		vault.blinkAfterWrite = true;
+		await a.edit({ customFolder: 'Diary' });
+		await a.edit({});
+		expect(a.saved).toBe(true);
+		for (const downloadImages of [false, true]) {
+			vault.file = { ...vault.data, downloadImages };
+			await a.fileChanged();
+		}
+		expect(vault.data.downloadImages).toBe(true);
+		expect(a.settings.downloadImages).toBe(true);
+	});
+
 	it('a value that makes no sense is not taken over', async () => {
 		const vault = new Vault();
 		vault.file = { ...FILE_018 };

@@ -83,6 +83,7 @@ export class LatePhotos {
 
 		const addedTo: string[] = [];
 		let told = false;
+		let failed = false;
 		for (const ref of refs) {
 			if (!this.isActive()) {break;}
 			if (ref.imagePath === '' || !this.isDue(ref.id, manual)) {continue;}
@@ -90,9 +91,14 @@ export class LatePhotos {
 				told = await this.add(ref, waiting.get(ref.id)!, addedTo) || told;
 			} catch (err) {
 				logger.warn(`Could not add the photo of scan ${ref.id}: ${errorMessage(err)}`);
-				// A folder does not list it again by itself.
-				if (!this.backend.polls && isSyncError(err) && err.retriable) {this.runIn(retryPause(this.failures++));}
+				failed ||= isSyncError(err) && err.retriable;
 			}
+		}
+		// A folder does not list them again by itself.
+		if (failed && !this.backend.polls) {
+			this.runIn(retryPause(this.failures++));
+		} else {
+			this.failures = 0;
 		}
 		if (addedTo.length > 0) {
 			showPhotosAdded(this.app, addedTo);
@@ -133,7 +139,6 @@ export class LatePhotos {
 				told = true;
 			}
 		}
-		this.failures = 0;
 		this.importedHere.delete(ref.id);
 		this.firstSeen.delete(ref.id);
 		return told;

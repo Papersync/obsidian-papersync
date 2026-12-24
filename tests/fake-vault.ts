@@ -60,7 +60,8 @@ export class FakeVault {
 		const vault = {
 			getAbstractFileByPath: (path: string) => this.files.get(path) ?? null,
 			getMarkdownFiles: () => [...this.files.values()].filter((f) => f.path.endsWith('.md')),
-			read: (file: TFile) => { this.reads.push(file.path); return Promise.resolve(this.text.get(file.path)!); },
+			// Obsidian takes a byte order mark away when a note is read, not when it is processed.
+			read: (file: TFile) => { this.reads.push(file.path); return Promise.resolve(this.text.get(file.path)!.replace(/^\uFEFF/, '')); },
 			cachedRead: (file: TFile) => { this.reads.push(file.path); return Promise.resolve(this.text.get(file.path)!); },
 			readBinary: (file: TFile) => Promise.resolve(this.binary.get(file.path)!),
 			create: (path: string, content: string) => {

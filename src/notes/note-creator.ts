@@ -214,11 +214,15 @@ export class NoteCreator {
 		// cache and fires modify events, unlike adapter.read/write which bypasses both.
 		// The frontmatter and legacy marker checks run inside it, on the content it is
 		// about to change.
-		let added = true;
+		let added = false;
 		let listed = false;
-		const content = await this.vault.process(target, (content) => {
+		const content = await this.vault.process(target, (written) => {
+			// Obsidian does not find properties behind a byte order mark, and would put new ones
+			// in front of them.
+			const content = written.replace(/^\uFEFF/, '');
 			listed = frontmatterLists(content, SCANS_PROPERTY, scanId) || hasLegacyMarker(content, scanId);
-			added = !listed && !isThere(content);
+			if (listed) {return written;}
+			added = !isThere(content);
 			if (!added) {return content;}
 			const trimmed = content.trimEnd();
 			return trimmed === '' ? wholeNote() : `${trimmed}\n\n${besideOpenDivider(content, render(hasBody(trimmed)))}`;

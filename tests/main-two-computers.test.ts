@@ -67,6 +67,8 @@ afterEach(() => {
 	jest.restoreAllMocks();
 });
 
+const { settingsVersion, saveTo, customFolder, customFileName, attachmentsFolder, templateString, downloadImages, drivePollInterval } = DEFAULT_SETTINGS;
+const SHARED_DEFAULTS = { settingsVersion, saveTo, customFolder, customFileName, attachmentsFolder, templateString, downloadImages, drivePollInterval };
 const from018 = (connection: object): object => ({ ...DEFAULT_SETTINGS, ...SHARED, setupComplete: true, ...connection });
 
 describe('starting after an upgrade from 0.1.8', () => {
@@ -362,10 +364,10 @@ describe('a settings file that is not there yet', () => {
 		expect(disk.file).toMatchObject({ customFolder: 'Diary' });
 	});
 
-	const LOCKED_AT_START = { [CONNECTION]: { setupComplete: true, backendType: 'folder', folderPath: '/somewhere' } };
+	const lockedAtStart = (): Record<string, unknown> => ({ [CONNECTION]: { setupComplete: true, backendType: 'folder', folderPath: '/somewhere' } });
 
 	it('looks for a locked file by itself until it can be read', async () => {
-		const { plugin, disk, startSync } = boot(undefined, LOCKED_AT_START);
+		const { plugin, disk, startSync } = boot(undefined, lockedAtStart());
 		const update = jest.fn();
 		plugin.settingsTab = { update } as never;
 		await start(plugin);
@@ -382,7 +384,7 @@ describe('a settings file that is not there yet', () => {
 
 	it('does so for an hour at most, and not once unloaded', async () => {
 		for (const unload of [true, false]) {
-			const { plugin } = boot(undefined, LOCKED_AT_START);
+			const { plugin } = boot(undefined, lockedAtStart());
 			await start(plugin);
 			if (unload) { plugin.onunload(); } else { await jest.advanceTimersByTimeAsync(3_700_000); }
 			expect(jest.getTimerCount()).toBe(0);
@@ -390,7 +392,7 @@ describe('a settings file that is not there yet', () => {
 	});
 
 	it('an edit that finds the file readable again brings the connection back too', async () => {
-		const { plugin, disk, startSync } = boot(undefined, LOCKED_AT_START);
+		const { plugin, disk, startSync } = boot(undefined, lockedAtStart());
 		await start(plugin);
 		disk.file = { ...SHARED };
 		plugin.settings.customFolder = 'Diary';
@@ -400,7 +402,7 @@ describe('a settings file that is not there yet', () => {
 	});
 
 	it('the vault\'s own file, older than the one written here meanwhile, brings it back', async () => {
-		const { plugin, disk, startSync } = boot(null, LOCKED_AT_START);
+		const { plugin, disk, startSync } = boot(null, lockedAtStart());
 		await start(plugin);
 		plugin.settings.customFolder = 'Diary';
 		await plugin.saveSettings();
@@ -412,7 +414,7 @@ describe('a settings file that is not there yet', () => {
 	});
 
 	it('Settings shows the connection when an edit replaced a damaged file', async () => {
-		const { plugin, startSync } = boot(undefined, LOCKED_AT_START);
+		const { plugin, startSync } = boot(undefined, lockedAtStart());
 		const update = jest.fn();
 		plugin.settingsTab = { update } as never;
 		await start(plugin);
@@ -423,11 +425,12 @@ describe('a settings file that is not there yet', () => {
 	});
 
 	it.each([['damaged', undefined], ['not there yet', null]])('Full reset settles it for good when the file is %s', async (_name, file) => {
-		const { plugin, disk, startSync, device } = boot(file, LOCKED_AT_START);
+		const { plugin, disk, startSync, device } = boot(file, lockedAtStart());
 		await start(plugin);
 		await plugin.replaceSettings({ ...DEFAULT_SETTINGS }, true);
 		expect(device[CONNECTION]).toMatchObject({ setupComplete: false, folderPath: '' });
-		expect(disk.file).toEqual({ settingsVersion: 5 });
+		// Every value, so that another computer takes them over and does not put its own back.
+		expect(disk.file).toEqual(SHARED_DEFAULTS);
 		await jest.advanceTimersByTimeAsync(20_000);
 		plugin.settings.customFolder = 'Diary';
 		await plugin.saveSettings();
@@ -436,8 +439,38 @@ describe('a settings file that is not there yet', () => {
 		expect(jest.getTimerCount()).toBe(0);
 	});
 
+	it('Full reset while the file is locked holds once it is not, without a question', async () => {
+		const { plugin, disk, startSync, copy } = boot(undefined, lockedAtStart());
+		await start(plugin);
+		copy.mockRejectedValue(new Error('EBUSY'));
+		await plugin.replaceSettings({ ...DEFAULT_SETTINGS }, true);
+		await plugin.onExternalSettingsChange();
+		await jest.advanceTimersByTimeAsync(3_000);
+		disk.file = { ...SHARED, attachmentsFolder: 'Files' };
+		await jest.advanceTimersByTimeAsync(10_000);
+		expect(disk.file).toEqual(SHARED_DEFAULTS);
+		expect(plugin.hasTemplateConflict).toBe(false);
+		expect(startSync).not.toHaveBeenCalled();
+		// From then on another computer's edit is one.
+		disk.file = { ...SHARED_DEFAULTS, templateString: 'NEW THERE' };
+		await plugin.onExternalSettingsChange();
+		expect(plugin.settings.templateString).toBe('NEW THERE');
+	});
+
+	it('Reset settings repairs a damaged file and keeps the account', async () => {
+		const { plugin, disk, startSync, copy } = boot(undefined, lockedAtStart());
+		await start(plugin);
+		const tab = new PaperSyncSettingTab({} as never, Object.assign(plugin, { registerDomEvent: jest.fn() })) as unknown as { refresh: () => void; resetSettings: () => Promise<void> };
+		tab.refresh = jest.fn();
+		await tab.resetSettings();
+		expect(copy).toHaveBeenCalledTimes(1);
+		expect(disk.file).toMatchObject({ saveTo: 'custom' });
+		expect(plugin.settings).toMatchObject({ setupComplete: true, folderPath: '/somewhere' });
+		expect(startSync).toHaveBeenCalledTimes(1);
+	});
+
 	it('Full reset also clears the settings of a file that can be read again at that moment', async () => {
-		const { plugin, disk, startSync } = boot(undefined, LOCKED_AT_START);
+		const { plugin, disk, startSync } = boot(undefined, lockedAtStart());
 		await start(plugin);
 		disk.file = { ...SHARED };
 		await plugin.replaceSettings({ ...DEFAULT_SETTINGS }, true);
@@ -447,7 +480,7 @@ describe('a settings file that is not there yet', () => {
 	});
 
 	it('and changes nothing about the way of an ordinary Full reset', async () => {
-		const { plugin, disk } = boot({ ...SHARED }, LOCKED_AT_START);
+		const { plugin, disk } = boot({ ...SHARED }, lockedAtStart());
 		await start(plugin);
 		await plugin.replaceSettings({ ...DEFAULT_SETTINGS }, true);
 		expect(disk.file).toMatchObject({ templateString: DEFAULT_SETTINGS.templateString });

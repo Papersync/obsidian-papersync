@@ -280,13 +280,18 @@ export default class PaperSyncPlugin extends Plugin {
 	async replaceSettings(settings: PluginSettings, forgetConnection = false): Promise<void> {
 		this.store.resolveTemplate(this.settings, 'mine');
 		Object.assign(this.settings, settings);
-		if (forgetConnection) {await this.store.forget(settings);}
+		if (forgetConnection) {this.store.forget(settings);}
 		await this.saveSettings();
 	}
 
 	async resolveTemplateConflict(keep: 'mine' | 'other'): Promise<void> {
 		this.store.resolveTemplate(this.settings, keep);
 		await this.saveSettings();
+	}
+
+	// This computer's connection is held back until the settings file can be read.
+	get isWaitingForSettings(): boolean {
+		return this.store.isWaitingForFile;
 	}
 
 	// The vault was set up on another computer, but this one was never connected.

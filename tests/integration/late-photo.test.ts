@@ -220,6 +220,24 @@ it('a photo that cannot be read at the first try is tried again by itself in a f
 	expect(jest.getTimerCount()).toBe(0);
 });
 
+it('several that cannot be read at the same time wait no longer than one', async () => {
+	const backend = new FolderBackend(dir);
+	const engine = computer(backend);
+	const ids = ['a', 'b', 'c', 'd', 'e'];
+	ids.forEach((id) => writeScan(id, `Text of ${id}`));
+	await importText(engine);
+	ids.forEach(photoArrives);
+	const at: number[] = [];
+	jest.spyOn(backend, 'fetchImage').mockImplementation((ref) => {
+		if (ref.id === 'a') { at.push(Date.now()); }
+		return Promise.reject(Object.assign(new Error('EBUSY'), { type: 'folder_access', retriable: true }));
+	});
+	await engine.forceSyncNow({ quiet: true });
+	for (let i = 0; i < 230; i++) { await jest.advanceTimersByTimeAsync(1_000); await realTick(); }
+	const pauses = at.slice(1).map((time, i) => Math.round((time - at[i]!) / 10_000) * 10);
+	expect(pauses).toEqual([30, 60, 120]);
+});
+
 it('and not when trying again cannot help', async () => {
 	const backend = new FolderBackend(dir);
 	const engine = computer(backend);

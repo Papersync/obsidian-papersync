@@ -48,6 +48,31 @@ describe('a first line "---" that nothing closes', () => {
 	});
 });
 
+it('a late photo finds its place next to a drawn line that was written as "***"', async () => {
+	const template = '![[{{ps_image_file}}]]\n\n{{ps_markdown}}';
+	const vault = await add('---\nMine\n', 'Buy milk\n\n---', template, true);
+	const creator = new NoteCreator(vault.app, vault.app.vault, { templateString: template, saveTo: 'custom', customFolder: 'Notes', customFileName: 'Inbox', attachmentsFolder: 'Files', downloadImages: true });
+	expect((await creator.addPhoto(vault.files.get(NOTE)!, scan('Buy milk\n\n---'), new ArrayBuffer(4), 's')).outcome).toBe('added');
+	expect(vault.text.get(NOTE)).toContain('---\nMine\n\n![[Files/papersync-s.jpg]]\n\nBuy milk\n\n***\n');
+});
+
+describe('a byte order mark at the start of the file', () => {
+	it('does not turn the properties into text', async () => {
+		const vault = await add('\uFEFF---\ntitle: T\ntags: [a]\n---\nMine\n', 'Buy milk');
+		expect(vault.frontmatter(NOTE)).toEqual({ title: 'T', tags: ['a'], 'papersync-scans': ['s'] });
+		expect(vault.text.get(NOTE)!.match(/^---$/gm)).toHaveLength(2);
+	});
+
+	it('is no reason to write into a note that has the scan', async () => {
+		const note = '\uFEFF---\npapersync-scans: [s]\n---\nMine\n';
+		const vault = new FakeVault({ [NOTE]: note });
+		vault.cacheReady = false;
+		const creator = new NoteCreator(vault.app, vault.app.vault, { templateString: DEFAULT, saveTo: 'custom', customFolder: 'Notes', customFileName: 'Inbox', attachmentsFolder: '', downloadImages: false });
+		expect((await creator.createOrAppend(scan('Buy milk'), null, 's')).added).toBe(false);
+		expect(vault.text.get(NOTE)).toBe(note);
+	});
+});
+
 describe('something else than properties between two "---" lines', () => {
 	it.each([
 		['a heading', '---\n# Inbox of the kitchen\n---\nMine'],

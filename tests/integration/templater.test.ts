@@ -25,6 +25,7 @@ let notices: string[];
 let state: SyncState;
 let engine: SyncEngine;
 let answer: () => void;
+let questions = 0;
 
 const synced = (id: string): boolean => (JSON.parse(fs.readFileSync(path.join(dir, `${id}.json`), 'utf-8')) as { synced?: boolean }).synced === true;
 const textOf = (id: string): number => vault.text.get(NOTE)!.split(`Text of ${id}\n`).length - 1;
@@ -46,8 +47,8 @@ function scans(...ids: string[]): void {
 
 // Order as in Templater's own source: 300 ms after a note was made it reads it, only then
 // says that it is working on it, runs the commands and writes the whole note back.
-// `moves`: the template begins with tp.file.move, and the note keeps its first name for
-// Templater.
+// `moves`: the template has tp.file.move, at its start or after its question, and the note
+// keeps its first name for Templater.
 function templater({ onNewNotes = true, question = false, saysSoAfter = 0, takes = 0, moves = '' } = {}): Set<string> {
 	const pending = new Set<string>();
 	vault.community['templater-obsidian'] = { templater: { files_with_pending_templates: pending } };
@@ -60,12 +61,11 @@ function templater({ onNewNotes = true, question = false, saysSoAfter = 0, takes
 			const read = vault.text.get(file.path)!;
 			const name = file.path;
 			void pause(saysSoAfter).then(() => pending.add(name));
-			if (moves) {
-				await pause(100);
-				vault.rename(name, moves);
-			}
+			const move = (): void => { questions++; if (moves) { vault.rename(name, moves); } };
+			if (!question) { await pause(100); move(); }
 			await pause(takes);
 			await answered;
+			if (question) { move(); }
 			vault.text.set(file.path, read.replace(/<%\*.*?-%>\n/g, '').replace(/<%.*?%>/g, 'fine'));
 			await pause(0);
 			pending.delete(name);
@@ -75,6 +75,7 @@ function templater({ onNewNotes = true, question = false, saysSoAfter = 0, takes
 }
 
 beforeEach(() => {
+	questions = 0;
 	jest.useFakeTimers();
 	dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papersync-templater-'));
 	vault = new FakeVault();
@@ -215,6 +216,52 @@ it.each([1_500, 8_000])('a template that moves its own note and then takes %d ms
 	scans('c');
 	await run();
 	expect(vault.text.get(NOTE)).toContain('Text of c\n');
+});
+
+it('a template that asks first and moves its note then: one note and one question, however late the answer', async () => {
+	const moved = 'Journal/2026-12-23.md';
+	templater({ question: true, moves: moved });
+	scans('a');
+	start('<% await tp.file.move("Journal/" + await tp.system.prompt("Title")) %># Day');
+	await run();
+	await wait(8_000);
+	answer();
+	await wait(100_000);
+	expect(questions).toBe(1);
+	expect([...vault.files.keys()].filter((name) => name.endsWith('2026-12-23.md'))).toEqual([moved]);
+	expect(vault.frontmatter(moved)).toEqual({ 'papersync-scans': ['a'] });
+	expect(synced('a')).toBe(true);
+});
+
+it('a note that was deleted while its question was open is made anew', async () => {
+	const pending = templater({ question: true });
+	scans('a');
+	start('<% await tp.system.prompt("Title") %># Day');
+	await run();
+	vault.remove(NOTE);
+	pending.clear();
+	vault.onCreate = () => undefined;
+	await wait(40_000);
+	expect(textOf('a')).toBe(1);
+});
+
+it.each([false, true])('a note the user moved later does not take the next scans of the day (late photo in between: %s)', async (photo) => {
+	templater();
+	scans('a');
+	start('# Day', { ...config, downloadImages: true });
+	await run();
+	await wait(70_000);
+	vault.rename(NOTE, 'Archive/Meeting.md');
+	if (photo) {
+		fs.writeFileSync(path.join(dir, 'a.jpg'), 'photo');
+		await run();
+		expect(vault.text.get('Archive/Meeting.md')).toContain('![[');
+	}
+	scans('b');
+	await run();
+	await wait(70_000);
+	expect(vault.text.get('Archive/Meeting.md')).not.toContain('Text of b');
+	expect(textOf('b')).toBe(1);
 });
 
 it('a day at a time while a question is open, so quitting leaves one unfinished note at most', async () => {

@@ -90,6 +90,8 @@ export class SettingsStore {
 	// The connection waits for a readable data.json: importing without it would use the
 	// default template.
 	private waitingForFile = true;
+	// After a full reset: the next write replaces every shared value, whatever is on disk.
+	private startOver = false;
 	// The connection an older version left in data.json, once this computer gave it up.
 	private abandoned: Pick<PluginSettings, 'backendType' | 'folderPath'> | null = null;
 	// Reading, merging and writing back is one step; steps never overlap.
@@ -126,14 +128,11 @@ export class SettingsStore {
 
 	// Full reset while the connection still waits for the settings file: neither the
 	// connection nor the old settings may come back with it.
-	async forget(settings: PluginSettings): Promise<void> {
-		await this.enqueue(async () => {
-			if (!this.waitingForFile) {return;}
-			this.waitingForFile = false;
-			this.confirmConnection(settings);
-			const file = await this.readFile();
-			this.baseline = file ? pick(sanitizeSettings(this.clean(file).data), SHARED_KEYS) : {};
-		});
+	forget(settings: PluginSettings): void {
+		if (!this.waitingForFile) {return;}
+		this.waitingForFile = false;
+		this.startOver = true;
+		this.confirmConnection(settings);
 	}
 
 	// Writes this computer's connection when it changed. Synchronous, so it is never
@@ -177,11 +176,10 @@ export class SettingsStore {
 	async saveShared(settings: PluginSettings, finished: PluginSettings): Promise<FileResult> {
 		return this.enqueue(async () => {
 			this.keepDraft(settings);
-			if (this.changedHere(finished).length === 0 && this.abandoned === null) {
+			if (!this.isUnsaved(finished) && this.abandoned === null) {
 				return { changed: {}, connected: false, saved: true };
 			}
-			const file = await this.readFileWithDraft(settings);
-			let data = file;
+			let data = await this.readFileWithDraft(settings);
 			let connected = false;
 			if (data === null) {
 				if (this.file === 'unreadable' && !this.writeFailed) {
@@ -203,7 +201,7 @@ export class SettingsStore {
 			} else {
 				connected = this.connectToFile(settings, data, this.clean(data).data);
 			}
-			return { ...await this.mergeAndWrite(settings, finished, this.clean(data).data, file !== null), connected };
+			return { ...await this.mergeAndWrite(settings, finished, this.clean(data).data), connected };
 		});
 	}
 
@@ -212,7 +210,7 @@ export class SettingsStore {
 		return this.enqueue(async () => {
 			const file = await this.readFileWithDraft(settings);
 			// Half-written or gone: keep what we have, another change will follow.
-			if (file === null) {return { changed: {}, connected: false, saved: this.changedHere(finished).length === 0 };}
+			if (file === null) {return { changed: {}, connected: false, saved: !this.isUnsaved(finished) };}
 			const { data } = this.clean(file);
 			const connected = this.connectToFile(settings, file, data);
 			return { ...await this.mergeAndWrite(settings, finished, data), connected };
@@ -346,18 +344,22 @@ export class SettingsStore {
 		return { data, changed: hadToken || versionBefore !== data.settingsVersion };
 	}
 
+	private isUnsaved(finished: PluginSettings): boolean {
+		return this.startOver || this.changedHere(finished).length > 0;
+	}
+
 	private changedHere(finished: PluginSettings): Array<keyof SharedSettings> {
 		return SHARED_KEYS.filter((key) => finished[key] !== this.baseline[key]);
 	}
 
-	// `data` is what is on disk, or what a file that is not there would begin with.
-	private async mergeAndWrite(settings: PluginSettings, finished: PluginSettings, data: Bag, onDisk = true): Promise<Pick<FileResult, 'changed' | 'saved'>> {
+	private async mergeAndWrite(settings: PluginSettings, finished: PluginSettings, data: Bag): Promise<Pick<FileResult, 'changed' | 'saved'>> {
 		// Our own last write, although it could not be read back then: nobody else's edit.
 		if (this.writeFailed && JSON.stringify(data) === this.lastWritten) {
 			this.baseline = pick(sanitizeSettings(data), SHARED_KEYS);
+			this.writeFailed = false;
 		}
-		const changed = this.pickUp(settings, finished, data);
-		const mine = pick(finished, this.changedHere(finished));
+		const changed = this.startOver ? {} : this.pickUp(settings, finished, data);
+		const mine = pick(finished, this.startOver ? SHARED_KEYS : this.changedHere(finished));
 		const next: Bag = { ...data, ...mine };
 		const { abandoned } = this;
 		// This computer moved on from the connection the file still lists. Left there, it
@@ -365,8 +367,9 @@ export class SettingsStore {
 		if (abandoned && next.backendType === abandoned.backendType && (next.folderPath ?? '') === abandoned.folderPath) {
 			for (const key of DEVICE_KEYS) {delete next[key];}
 		}
-		if (onDisk && JSON.stringify(next) === JSON.stringify(data)) {
+		if (JSON.stringify(next) === JSON.stringify(data)) {
 			this.abandoned = null;
+			this.startOver = false;
 			return { changed, saved: true };
 		}
 		this.lastWritten = JSON.stringify(next);
@@ -378,6 +381,7 @@ export class SettingsStore {
 		if (saved) {
 			Object.assign(this.baseline, mine);
 			this.abandoned = null;
+			this.startOver = false;
 		}
 		return { changed, saved };
 	}
