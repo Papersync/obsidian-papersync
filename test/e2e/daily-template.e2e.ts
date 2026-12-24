@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { closeFirstRunSettings, configureFolderBackend, switchToMainWindow, vaultBasePath } from './helpers';
-import { readFile, scanAndWait, setDailyNotes, setDestination, today, writeVaultFile } from './destination-helpers';
+import { closeFirstRunSettings, configureFolderBackend, getSyncSnapshot, switchToMainWindow, syncNow, vaultBasePath, writeScan } from './helpers';
+import { fileExists, filesContaining, readFile, scanAndWait, setDailyNotes, setDestination, today, writeVaultFile } from './destination-helpers';
 
 // A scan is the first thing written on a day: the note the plugin creates must hold
 // what Obsidian's own "Open today's daily note" would have put there, plus the scan.
@@ -73,6 +73,61 @@ describe('The daily note template', function () {
 		const marker = `SECOND_${Date.now()}`;
 		expect(await scanAndWait(dir, marker)).toEqual([notePath]);
 		expect((await readFile(notePath)).match(/- \[ \] Water/g)).toHaveLength(1);
+	});
+
+	it('waits outside the note while Templater has a question open, then goes in', async function () {
+		// Stands in for Templater, which reads a new note after 300 ms, runs its commands
+		// and writes the whole note back. Its own source is the model for this.
+		await browser.execute(() => {
+			type File = { path: string };
+			const w = window as unknown as { answerTemplater: () => void; app: {
+				vault: { on: (e: string, cb: (f: File) => void) => unknown; read: (f: File) => Promise<string>; modify: (f: File, t: string) => Promise<void> };
+				plugins: { plugins: Record<string, unknown>; enabledPlugins: Set<string> };
+			} };
+			const pending = new Set<string>();
+			const answer = new Promise<void>((resolve) => { w.answerTemplater = resolve; });
+			w.app.plugins.plugins['templater-obsidian'] = { templater: { files_with_pending_templates: pending } };
+			w.app.plugins.enabledPlugins.add('templater-obsidian');
+			w.app.vault.on('create', (file) => {
+				if (!file.path.endsWith('.md')) { return; }
+				window.setTimeout(() => {
+					pending.add(file.path);
+					void w.app.vault.read(file).then(async (text) => {
+						await answer;
+						await w.app.vault.modify(file, text.replace(/<%\*.*?-%>\n/, '').replace(/<%.*?%>/g, 'sunny'));
+						pending.delete(file.path);
+					});
+				}, 300);
+			});
+		});
+		await writeVaultFile('Templates/Asks.md', '<%* const day = tp.file.title -%>\n---\nmood: <% tp.system.prompt("Mood") %>\n---\n# {{title}}\n');
+		await setTemplate('Templates/Asks');
+		await setDailyNotes(true, 'TplAsks', 'YYYY-MM-DD');
+		const notePath = `TplAsks/${today()}.md`;
+		const marker = `ASKS_${Date.now()}`;
+		for (const n of [1, 2]) {
+			writeScan(dir, `asks-${Date.now()}-${n}`, {
+				version: 1, createdAt: new Date().toISOString(), markdown: `Body ${marker}_${n}`, confidence: 90, provider: 'claude', model: 'claude-sonnet-4', imageFileName: 'x.jpg',
+			}, false);
+		}
+		await syncNow();
+		expect(await fileExists(notePath)).toBe(true);
+		expect(await filesContaining(marker)).toEqual([]);
+		expect((await getSyncSnapshot() as unknown as { stuck: Array<{ reason: string }> }).stuck.map(({ reason }) => reason)).toEqual(['note_busy', 'note_busy']);
+
+		await browser.execute(() => { (window as unknown as { answerTemplater: () => void }).answerTemplater(); });
+		await browser.pause(500);
+		await syncNow();
+		const text = await readFile(notePath);
+		expect(text).toMatch(/^---\nmood: sunny\npapersync-scans:\n/);
+		expect(text).toContain(`# ${today()}\n\n***\n`);
+		for (const n of [1, 2]) { expect(text.split(`Body ${marker}_${n}`)).toHaveLength(2); }
+
+		await browser.execute(() => {
+			const { plugins } = (window as unknown as { app: { plugins: { plugins: Record<string, unknown>; enabledPlugins: Set<string> } } }).app;
+			delete plugins.plugins['templater-obsidian'];
+			plugins.enabledPlugins.delete('templater-obsidian');
+		});
 	});
 
 	it('a missing template never stops an import, and the user is told', async function () {

@@ -661,7 +661,7 @@ describe('NoteCreator', () => {
 			if (path === 'PaperSync/2026-04-12.md') return asTFile(path);
 			return null;
 		});
-		// Empty existing content → trimEnd().length === 0 → takes the else branch
+		// Empty existing content: the scan is all there is, as in a new note
 		let written = '';
 		mockVault.process.mockImplementation(async (_f: unknown, fn: (d: string) => string) => {
 			written = fn('');
@@ -672,7 +672,8 @@ describe('NoteCreator', () => {
 		await creator.createOrAppend(scan, new ArrayBuffer(10), 'scan-empty-existing');
 
 		// No "existing\n\n" prefix in front — rendered content stands alone
-		expect(written.startsWith('\n')).toBe(false);
+		expect(written).not.toContain('***');
+		expect(written.trimStart()).toMatch(/^## /);
 		expect(written).toContain('# Test Notes');
 	});
 });

@@ -71,6 +71,24 @@ describe('core Daily notes', () => {
 		expect(body(vault, 'Daily/2026-12-23.md')).not.toContain('***');
 	});
 
+	it('properties in the Papersync template join those of the note, which keep their values', async () => {
+		const vault = coreVault({ template: 'T' }, { 'T.md': '---\nmood: fine\ntags: [daily]\nplace:\n---\n# Day\n' });
+		const withProperties = { ...config, templateString: '---\ntags: [scan, daily]\nmood: bad\nplace: home\nfrom: paper\npapersync-scans: [forged]\n---\n\n{{ps_markdown}}' };
+		const creator = new NoteCreator(vault.app, vault.app.vault, withProperties);
+		await creator.createOrAppend(scan(), null, 'scan-1');
+		await creator.createOrAppend(scan(undefined, 'Second'), null, 'scan-2');
+		expect(vault.frontmatter('Daily/2026-12-23.md')).toEqual({
+			mood: 'fine', tags: ['daily', 'scan'], place: 'home', from: 'paper', 'papersync-scans': ['scan-1', 'scan-2'],
+		});
+		expect(body(vault, 'Daily/2026-12-23.md')).toBe('# Day\n\nCall the plumber\n\nSecond\n');
+	});
+
+	it.each(['---\ntitle: a: b\n---\n', '---\n- a list\n---\n', '---\nnever closed\n'])('leaves what is no properties in the Papersync template as text: %j', async (opening) => {
+		const vault = coreVault({ template: 'T' }, { 'T.md': '# Day\n' });
+		await new NoteCreator(vault.app, vault.app.vault, { ...config, templateString: `${opening}{{ps_markdown}}` }).createOrAppend(scan(), null, 'scan-1');
+		expect(body(vault, 'Daily/2026-12-23.md')).toBe(`# Day\n\n${opening}Call the plumber\n`);
+	});
+
 	it('keeps a scan text that opens like properties in the body when the template is empty', async () => {
 		const vault = coreVault({ template: 'T' }, { 'T.md': '  \n' });
 		const plain = { ...config, templateString: '{{ps_markdown}}' };

@@ -44,6 +44,7 @@ export const STRINGS = {
 	NOTICE_PHOTOS_ADDED_TO_NOTES: (photos: number, notes: number) => `Papersync: added ${photos} photos that arrived late to ${notes} notes. `,
 	NOTICE_PHOTO_NOT_PLACED: (imageName: string) => `Papersync: the photo of a scan arrived late, and its text was changed or moved since. The note was left as it is. The photo is saved as ${imageName}, so you can add it yourself. Open `,
 	NOTICE_OPEN_LAST_NOTE: 'Open the last one',
+	NOTICE_PHOTO_NOT_EXPECTED: (path: string) => `Papersync added a scan to "${path}" before its photo had arrived. The photo can't be added later, because the properties of that note can't be read.`,
 	NOTICE_NOTE_BUSY: 'Papersync: a scan waits until Templater has finished its note. It is added by itself then.',
 	NOTICE_NOTE_GONE: (name: string) => `Papersync: the note "${name}" was moved or deleted`,
 	NOTICE_TEMPLATE_CONFLICT: 'Papersync: your note template was changed on another computer while you edited it here. Choose which one to keep in the Papersync settings.',

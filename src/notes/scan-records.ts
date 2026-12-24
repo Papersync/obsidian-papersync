@@ -39,6 +39,19 @@ export function addToProperty(frontmatter: Record<string, unknown>, property: Re
 	}
 }
 
+/** Adds what a scan's template brings: the note's own values stay, lists are joined. */
+export function addMissingProperties(frontmatter: Record<string, unknown>, properties: Record<string, unknown>): void {
+	for (const [name, value] of Object.entries(properties)) {
+		const current = frontmatter[name];
+		if (name === SCANS_PROPERTY || name === MISSING_PHOTOS_PROPERTY) {continue;}
+		if (current == null) {
+			frontmatter[name] = value;
+		} else if (Array.isArray(current) && Array.isArray(value)) {
+			frontmatter[name] = [...new Set<unknown>([...current as unknown[], ...value as unknown[]])];
+		}
+	}
+}
+
 /** Takes an id out of a property, and the property out of the note with its last id. */
 export function removeFromProperty(frontmatter: Record<string, unknown>, property: RecordProperty, scanId: string): void {
 	const rest = listedIds(frontmatter[property]).filter((id) => id !== scanId);

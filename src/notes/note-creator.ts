@@ -1,4 +1,4 @@
-import { App, Notice, Vault, TFile, normalizePath } from 'obsidian';
+import { App, Notice, Vault, TFile, getFrontMatterInfo, normalizePath, parseYaml } from 'obsidian';
 import { scanTitle } from '@papersync/scan-format';
 import { renderTemplate } from '@/notes/template-engine';
 import { MAX_SUMMARY_CHARS, MAX_TITLE_CHARS, clampLength, neutralizeMarkdown } from '@/notes/untrusted-text';
@@ -10,9 +10,10 @@ import type { DailyNotesConfig } from '@/utils/daily-notes';
 import { folderPattern, resolveNotePath } from '@/notes/scan-destination';
 import type { SaveTo } from '@/notes/scan-destination';
 import { dailyNoteStart, hasBody } from '@/notes/daily-template';
+import { BusyNotes } from '@/notes/busy-notes';
 import { placePhoto, renderWithoutPhoto } from '@/notes/photo-placement';
 import type { TextOnlyEntry } from '@/notes/photo-placement';
-import { MISSING_PHOTOS_PROPERTY, SCANS_PROPERTY, addToProperty, frontmatterLists, listedIds, removeFromProperty } from '@/notes/scan-records';
+import { MISSING_PHOTOS_PROPERTY, SCANS_PROPERTY, addMissingProperties, addToProperty, frontmatterLists, listedIds, removeFromProperty } from '@/notes/scan-records';
 import { ensureFolderExists } from '@/utils/vault';
 import { logger } from '@/utils/logger';
 import { STRINGS } from '@/utils/strings';
@@ -50,6 +51,21 @@ function hasLegacyMarker(content: string, scanId: string): boolean {
 // where it renders as it does when appended under an earlier scan.
 const FRONTMATTER_FENCE = /^---[ \t]*(?:\r?\n|$)/;
 
+// A template that opens with properties, below text that is there already: they belong to
+// the note's own properties, not in the middle of it. What cannot be read stays text.
+function takeProperties(rendered: string): { properties: Record<string, unknown>; body: string } {
+	const info = getFrontMatterInfo(rendered);
+	try {
+		const properties: unknown = info.exists ? parseYaml(info.frontmatter) : null;
+		if (typeof properties === 'object' && properties !== null && !Array.isArray(properties)) {
+			return { properties: properties as Record<string, unknown>, body: rendered.slice(info.contentStart).replace(/^\s*\n/, '') };
+		}
+	} catch {
+		// Falls through.
+	}
+	return { properties: {}, body: rendered };
+}
+
 export interface NoteCreatorConfig {
 	templateString: string;
 	saveTo: SaveTo;
@@ -75,12 +91,14 @@ export class NoteCreator {
 	private app: App;
 	private vault: Vault;
 	readonly config: NoteCreatorConfig;
+	private readonly busyNotes: BusyNotes;
 	// The template last reported as unreadable: a backlog of thirty days says it once.
 	private reportedTemplate: string | null = null;
 
 	constructor(app: App, vault: Vault, config: NoteCreatorConfig) {
 		this.app = app;
 		this.vault = vault;
+		this.busyNotes = new BusyNotes(app);
 		this.config = config;
 	}
 
@@ -105,11 +123,26 @@ export class NoteCreator {
 			await ensureFolderExists(this.vault, parentFolder);
 		}
 
-		const existingFile = this.vault.getAbstractFileByPath(notePath);
+		let file = this.vault.getAbstractFileByPath(notePath);
+		if (file === null) {
+			// A daily note that has to be created starts from the user's own template, and
+			// is a note of its own first: another plugin may fill that template in.
+			const start = await this.noteStart(notePath, createdDate, dailyConfig);
+			if (start !== '') {
+				file = await this.vault.create(notePath, start);
+				logger.info(`Created daily note ${notePath} from its template`);
+			}
+		}
 		// Only a file (not a folder) at this path counts as an append target.
-		const isAppend = existingFile instanceof TFile;
-		// A daily note that has to be created starts from the user's own template.
-		const start = existingFile === null ? await this.noteStart(notePath, createdDate, dailyConfig) : '';
+		const target = file instanceof TFile ? file : null;
+		if (target) {
+			await this.busyNotes.settled(target);
+			const listed: unknown = this.app.metadataCache.getFileCache(target)?.frontmatter?.[SCANS_PROPERTY];
+			if (listedIds(listed).includes(scanId)) {
+				logger.info(`Scan ${scanId} is already listed in ${notePath}, not appending it again`);
+				return { path: notePath, added: false };
+			}
+		}
 
 		// Save the scan image now that notePath is known (Obsidian's note-relative
 		// attachment mode needs it). Empty imagePath => no embed (stripped below).
@@ -118,54 +151,52 @@ export class NoteCreator {
 			const attachmentsFolder = await this.resolveAttachmentsFolder(config.attachmentsFolder, scanId, notePath);
 			imagePath = await saveImageToVault(this.vault, imageData, attachmentsFolder, scanId);
 		}
-
-		const context = this.contextFor(scanFile, dailyConfig, imagePath, isAppend || hasBody(start));
-		let rendered = imagePath === ''
-			? this.textOnly(config.templateString, context).lines.join('\n')
-			: renderTemplate(config.templateString, context);
-
-		rendered = `${rendered.trimEnd()}\n`;
+		const render = (belowText: boolean): string => {
+			const context = this.contextFor(scanFile, dailyConfig, imagePath, belowText);
+			const rendered = imagePath === ''
+				? this.textOnly(config.templateString, context).lines.join('\n')
+				: renderTemplate(config.templateString, context);
+			return `${rendered.trimEnd()}\n`;
+		};
 		// What the note holds when this scan is all of it (a new or empty note).
-		const wholeNote = FRONTMATTER_FENCE.test(rendered) && !FRONTMATTER_FENCE.test(config.templateString)
-			? `\n${rendered}`
-			: rendered;
+		const wholeNote = (): string => {
+			const rendered = render(false);
+			return FRONTMATTER_FENCE.test(rendered) && !FRONTMATTER_FENCE.test(config.templateString) ? `\n${rendered}` : rendered;
+		};
+		const photoMissing = config.downloadImages && imageData === null;
 
-		let target: TFile;
-		if (existingFile instanceof TFile) {
-			target = existingFile;
-			const listed: unknown = this.app.metadataCache.getFileCache(existingFile)?.frontmatter?.[SCANS_PROPERTY];
-			if (listedIds(listed).includes(scanId)) {
-				logger.info(`Scan ${scanId} is already listed in ${notePath}, not appending it again`);
-				return { path: notePath, added: false };
-			}
-			// vault.process is an atomic read-modify-write that goes through Obsidian's
-			// cache and fires modify events, unlike adapter.read/write which bypasses both.
-			// The frontmatter and legacy marker checks run inside it, on the content it is
-			// about to change.
-			let alreadyImported = false;
-			await this.vault.process(existingFile, (existingContent) => {
-				if (frontmatterLists(existingContent, SCANS_PROPERTY, scanId) || hasLegacyMarker(existingContent, scanId)) {
-					alreadyImported = true;
-					return existingContent;
-				}
-				const trimmed = existingContent.trimEnd();
-				return trimmed.length > 0
-					? trimmed + '\n\n' + rendered
-					: wholeNote;
-			});
-			if (alreadyImported) {
-				logger.info(`Scan ${scanId} is already in ${notePath}, not appending it again`);
-				return { path: notePath, added: false };
-			}
-			logger.info(`Appended scan ${scanId} to ${notePath}`);
-		} else {
-			// Template and scan in one write: the note is never there with only one of them.
-			target = await this.vault.create(notePath, start === '' ? wholeNote : `${start}\n\n${rendered}`);
+		if (!target) {
+			const created = await this.vault.create(notePath, wholeNote());
 			logger.info(`Created new note ${notePath} for scan ${scanId}`);
+			await this.listScan(created, scanId, photoMissing);
+			return { path: notePath, added: true };
 		}
 
-		await this.listScan(target, scanId, config.downloadImages && imageData === null);
-
+		// vault.process is an atomic read-modify-write that goes through Obsidian's
+		// cache and fires modify events, unlike adapter.read/write which bypasses both.
+		// The frontmatter and legacy marker checks run inside it, on the content it is
+		// about to change.
+		let alreadyImported = false;
+		let properties: Record<string, unknown> = {};
+		await this.vault.process(target, (existingContent) => {
+			if (frontmatterLists(existingContent, SCANS_PROPERTY, scanId) || hasLegacyMarker(existingContent, scanId)) {
+				alreadyImported = true;
+				return existingContent;
+			}
+			const trimmed = existingContent.trimEnd();
+			if (trimmed === '') {return wholeNote();}
+			const scan = FRONTMATTER_FENCE.test(config.templateString)
+				? takeProperties(render(hasBody(trimmed)))
+				: { properties: {}, body: render(hasBody(trimmed)) };
+			({ properties } = scan);
+			return `${trimmed}\n\n${scan.body}`;
+		});
+		if (alreadyImported) {
+			logger.info(`Scan ${scanId} is already in ${notePath}, not appending it again`);
+			return { path: notePath, added: false };
+		}
+		logger.info(`Appended scan ${scanId} to ${notePath}`);
+		await this.listScan(target, scanId, photoMissing, properties);
 		return { path: notePath, added: true };
 	}
 
@@ -180,12 +211,13 @@ export class NoteCreator {
 
 	/**
 	 * Adds a photo that arrived after its text was imported. It goes where the template
-	 * has it, next to that text and nowhere else. When the text was changed or moved so
-	 * that its place is not certain, the note's text is left alone and the photo is only
-	 * saved ('changed'). Either way the note no longer lists it as missing.
+	 * has it, next to that text and nowhere else. When its place is not certain, the
+	 * note's text is left alone and the photo is only saved ('changed'). Either way the
+	 * note no longer lists it as missing.
 	 */
 	async addPhoto(file: TFile, scanFile: ScanFile, imageData: ArrayBuffer, scanId: string): Promise<AddedPhoto> {
 		const config = { ...this.config };
+		await this.busyNotes.settled(file);
 		// The cache may be behind: another computer added it, or the user took the
 		// property out.
 		if (!frontmatterLists(await this.vault.read(file), MISSING_PHOTOS_PROPERTY, scanId)) {
@@ -257,19 +289,27 @@ export class NoteCreator {
 		return entry;
 	}
 
-	// Lists the scan in the note's properties, and its photo as missing when only the
-	// text is in. Every other property is kept, the properties are created when absent,
+	// Lists the scan in the note's properties, with those its template brings, and its
+	// photo as missing when only the text is in. Every other property is kept, the properties are created when absent,
 	// and an id is never listed twice. A failure (e.g. unparseable YAML) must not fail
 	// the import: the block is already written, and throwing would make the retry append
 	// it again.
-	private async listScan(file: TFile, scanId: string, photoMissing: boolean): Promise<void> {
+	private async listScan(
+		file: TFile,
+		scanId: string,
+		photoMissing: boolean,
+		properties: Record<string, unknown> = {}
+	): Promise<void> {
 		try {
 			await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+				addMissingProperties(frontmatter, properties);
 				addToProperty(frontmatter, SCANS_PROPERTY, scanId);
 				if (photoMissing) {addToProperty(frontmatter, MISSING_PHOTOS_PROPERTY, scanId);}
 			});
 		} catch (err) {
 			logger.warn(`Could not record scan ${scanId} in ${file.path} frontmatter: ${String(err)}`);
+			// Nothing else remembers that this photo is still to come.
+			if (photoMissing) {new Notice(STRINGS.NOTICE_PHOTO_NOT_EXPECTED(file.path), 0);}
 		}
 	}
 

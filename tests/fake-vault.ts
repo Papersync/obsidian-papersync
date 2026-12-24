@@ -15,13 +15,15 @@ export class FakeVault {
 	readonly reads: string[] = [];
 	corePlugins: Record<string, unknown> = {};
 	community: Record<string, unknown> = {};
+	/** Called with every note that is created, as Obsidian tells other plugins. */
+	onCreate: (file: TFile) => void = () => undefined;
 
 	constructor(notes: Record<string, string> = {}) {
 		for (const [path, content] of Object.entries(notes)) { this.put(path, content); }
 	}
 
 	put(path: string, content: string): TFile {
-		const file = this.files.get(path) ?? Object.assign(new TFile(), { path, extension: path.split('.').pop() });
+		const file = this.files.get(path) ?? Object.assign(new TFile(), { path, extension: path.split('.').pop(), stat: { ctime: Date.now() } });
 		this.files.set(path, file);
 		this.text.set(path, content);
 		return file;
@@ -57,7 +59,9 @@ export class FakeVault {
 			readBinary: (file: TFile) => Promise.resolve(this.binary.get(file.path)!),
 			create: (path: string, content: string) => {
 				if (this.files.has(path)) { return Promise.reject(new Error('File already exists.')); }
-				return Promise.resolve(this.put(path, content));
+				const file = this.put(path, content);
+				this.onCreate(file);
+				return Promise.resolve(file);
 			},
 			createBinary: (path: string, data: ArrayBuffer) => { this.put(path, ''); this.binary.set(path, data); return Promise.resolve(); },
 			createFolder: () => Promise.resolve(),
