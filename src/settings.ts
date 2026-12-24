@@ -459,7 +459,7 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 			folderType,
 		});
 		// startSync re-runs the first-setup choice of where scans go (saveTo is '').
-		await this.plugin.startSync();
+		if (setupComplete) {await this.plugin.startSync();}
 		new Notice('Settings reset (account kept)');
 		this.refresh();
 	}
@@ -467,7 +467,7 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 	private async fullReset(): Promise<void> {
 		this.plugin.detachSync();
 		await this.plugin.oauthManager?.disconnect();
-		await this.plugin.replaceSettings({ ...DEFAULT_SETTINGS });
+		await this.plugin.replaceSettings({ ...DEFAULT_SETTINGS }, true);
 		new Notice('Settings cleared. Reconnect your account to continue');
 		this.refresh();
 	}

@@ -5,7 +5,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import PaperSyncPlugin from '@/main';
-import { DEFAULT_SETTINGS } from '@/settings';
+import { DEFAULT_SETTINGS, PaperSyncSettingTab } from '@/settings';
 import { OAUTH_TOKEN_SECRET_ID } from '@/config';
 import { STRINGS } from '@/utils/strings';
 import { SecretStorage, deviceStorage } from './__mocks__/obsidian';
@@ -420,6 +420,47 @@ describe('a settings file that is not there yet', () => {
 		await plugin.saveSettings();
 		expect(startSync).toHaveBeenCalledTimes(1);
 		expect(update).toHaveBeenCalledTimes(1);
+	});
+
+	it.each([['damaged', undefined], ['not there yet', null]])('Full reset settles it for good when the file is %s', async (_name, file) => {
+		const { plugin, disk, startSync, device } = boot(file, LOCKED_AT_START);
+		await start(plugin);
+		await plugin.replaceSettings({ ...DEFAULT_SETTINGS }, true);
+		expect(device[CONNECTION]).toMatchObject({ setupComplete: false, folderPath: '' });
+		expect(disk.file).toEqual({ settingsVersion: 5 });
+		await jest.advanceTimersByTimeAsync(20_000);
+		plugin.settings.customFolder = 'Diary';
+		await plugin.saveSettings();
+		expect(startSync).not.toHaveBeenCalled();
+		expect(plugin.settings.setupComplete).toBe(false);
+		expect(jest.getTimerCount()).toBe(0);
+	});
+
+	it('Full reset also clears the settings of a file that can be read again at that moment', async () => {
+		const { plugin, disk, startSync } = boot(undefined, LOCKED_AT_START);
+		await start(plugin);
+		disk.file = { ...SHARED };
+		await plugin.replaceSettings({ ...DEFAULT_SETTINGS }, true);
+		expect(disk.file).toMatchObject({ templateString: DEFAULT_SETTINGS.templateString, saveTo: '' });
+		expect(plugin.hasTemplateConflict).toBe(false);
+		expect(startSync).not.toHaveBeenCalled();
+	});
+
+	it('and changes nothing about the way of an ordinary Full reset', async () => {
+		const { plugin, disk } = boot({ ...SHARED }, LOCKED_AT_START);
+		await start(plugin);
+		await plugin.replaceSettings({ ...DEFAULT_SETTINGS }, true);
+		expect(disk.file).toMatchObject({ templateString: DEFAULT_SETTINGS.templateString });
+	});
+
+	it('Reset settings with nothing connected is no sync error', async () => {
+		const { plugin, startSync } = boot({ ...SHARED });
+		await start(plugin);
+		const tab = new PaperSyncSettingTab({} as never, Object.assign(plugin, { registerDomEvent: jest.fn() })) as unknown as { refresh: () => void; resetSettings: () => Promise<void> };
+		tab.refresh = jest.fn();
+		await tab.resetSettings();
+		expect(startSync).not.toHaveBeenCalled();
+		expect(plugin.settings.templateString).toBe(DEFAULT_SETTINGS.templateString);
 	});
 
 	it('an edit while the file is locked for reading too is kept, said, and saved later', async () => {

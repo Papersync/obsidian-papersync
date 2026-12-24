@@ -124,6 +124,18 @@ export class SettingsStore {
 		this.confirmConnection(settings);
 	}
 
+	// Full reset while the connection still waits for the settings file: neither the
+	// connection nor the old settings may come back with it.
+	async forget(settings: PluginSettings): Promise<void> {
+		await this.enqueue(async () => {
+			if (!this.waitingForFile) {return;}
+			this.waitingForFile = false;
+			this.confirmConnection(settings);
+			const file = await this.readFile();
+			this.baseline = file ? pick(sanitizeSettings(this.clean(file).data), SHARED_KEYS) : {};
+		});
+	}
+
 	// Writes this computer's connection when it changed. Synchronous, so it is never
 	// half done.
 	saveDevice(settings: PluginSettings): void {
@@ -168,7 +180,8 @@ export class SettingsStore {
 			if (this.changedHere(finished).length === 0 && this.abandoned === null) {
 				return { changed: {}, connected: false, saved: true };
 			}
-			let data = await this.readFile();
+			const file = await this.readFileWithDraft(settings);
+			let data = file;
 			let connected = false;
 			if (data === null) {
 				if (this.file === 'unreadable' && !this.writeFailed) {
@@ -190,14 +203,14 @@ export class SettingsStore {
 			} else {
 				connected = this.connectToFile(settings, data, this.clean(data).data);
 			}
-			return { ...await this.mergeAndWrite(settings, finished, this.clean(data).data), connected };
+			return { ...await this.mergeAndWrite(settings, finished, this.clean(data).data, file !== null), connected };
 		});
 	}
 
 	// Picks up what another computer (or a sync service) changed in data.json.
 	async mergeFile(settings: PluginSettings, finished: PluginSettings): Promise<FileResult> {
 		return this.enqueue(async () => {
-			const file = await this.readFile();
+			const file = await this.readFileWithDraft(settings);
 			// Half-written or gone: keep what we have, another change will follow.
 			if (file === null) {return { changed: {}, connected: false, saved: this.changedHere(finished).length === 0 };}
 			const { data } = this.clean(file);
@@ -216,8 +229,7 @@ export class SettingsStore {
 	}
 
 	resolveTemplate(settings: PluginSettings, keep: 'mine' | 'other'): void {
-		if (this.otherTemplate === null) {return;}
-		if (keep === 'other') {
+		if (keep === 'other' && this.otherTemplate !== null) {
 			settings.templateString = this.otherTemplate;
 		}
 		this.closeQuestion();
@@ -261,6 +273,24 @@ export class SettingsStore {
 		const run = this.queue.then(step);
 		this.queue = run.catch(() => undefined);
 		return run;
+	}
+
+	// The first time the file can be read after the start, a text that was kept for an open
+	// question goes back into the editor, and the question with it.
+	private async readFileWithDraft(settings: PluginSettings): Promise<Bag | null> {
+		const isFirst = !this.hasSeenFile;
+		const file = await this.readFile();
+		const draft = this.io.readDraft();
+		if (isFirst && file && typeof draft === 'string' && settings.templateString === this.baseline.templateString) {
+			const { templateString } = sanitizeSettings(this.clean(file).data);
+			if (draft === templateString) {
+				this.closeQuestion();
+			} else {
+				settings.templateString = draft;
+				this.otherTemplate = templateString;
+			}
+		}
+		return file;
 	}
 
 	private async readFile(): Promise<Bag | null> {
@@ -320,7 +350,12 @@ export class SettingsStore {
 		return SHARED_KEYS.filter((key) => finished[key] !== this.baseline[key]);
 	}
 
-	private async mergeAndWrite(settings: PluginSettings, finished: PluginSettings, data: Bag): Promise<Pick<FileResult, 'changed' | 'saved'>> {
+	// `data` is what is on disk, or what a file that is not there would begin with.
+	private async mergeAndWrite(settings: PluginSettings, finished: PluginSettings, data: Bag, onDisk = true): Promise<Pick<FileResult, 'changed' | 'saved'>> {
+		// Our own last write, although it could not be read back then: nobody else's edit.
+		if (this.writeFailed && JSON.stringify(data) === this.lastWritten) {
+			this.baseline = pick(sanitizeSettings(data), SHARED_KEYS);
+		}
 		const changed = this.pickUp(settings, finished, data);
 		const mine = pick(finished, this.changedHere(finished));
 		const next: Bag = { ...data, ...mine };
@@ -330,19 +365,18 @@ export class SettingsStore {
 		if (abandoned && next.backendType === abandoned.backendType && (next.folderPath ?? '') === abandoned.folderPath) {
 			for (const key of DEVICE_KEYS) {delete next[key];}
 		}
-		if (JSON.stringify(next) === JSON.stringify(data)) {
+		if (onDisk && JSON.stringify(next) === JSON.stringify(data)) {
 			this.abandoned = null;
 			return { changed, saved: true };
 		}
+		this.lastWritten = JSON.stringify(next);
 		await this.io.writeFile(next);
 		// Obsidian does not say when a write failed (a locked file, a full disk). Only
 		// what is read back counts as saved.
-		const written = await this.readFile();
-		const saved = JSON.stringify(written) === JSON.stringify(next);
+		const saved = JSON.stringify(await this.readFile()) === this.lastWritten;
 		this.writeFailed = !saved;
 		if (saved) {
 			Object.assign(this.baseline, mine);
-			this.lastWritten = JSON.stringify(written);
 			this.abandoned = null;
 		}
 		return { changed, saved };

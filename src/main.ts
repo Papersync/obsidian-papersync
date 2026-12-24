@@ -284,9 +284,10 @@ export default class PaperSyncPlugin extends Plugin {
 
 	// Reset: the new settings replace everything, an open question about the template
 	// included.
-	async replaceSettings(settings: PluginSettings): Promise<void> {
+	async replaceSettings(settings: PluginSettings, forgetConnection = false): Promise<void> {
 		this.store.resolveTemplate(this.settings, 'mine');
 		Object.assign(this.settings, settings);
+		if (forgetConnection) {await this.store.forget(settings);}
 		await this.saveSettings();
 	}
 

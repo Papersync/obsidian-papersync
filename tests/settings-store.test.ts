@@ -8,6 +8,9 @@ import type { PluginSettings } from '@/settings';
 type Bag = Record<string, unknown>;
 
 class Vault {
+	/** The next write lands, and another program holds the file when it is read back. */
+	blinkAfterWrite = false;
+	blink = false;
 	file: unknown = null;
 	writes = 0;
 	/** Obsidian swallows write errors: the write resolves and the file is as before. */
@@ -34,10 +37,14 @@ class Computer {
 	private newStore(): SettingsStore {
 		const { vault } = this;
 		return new SettingsStore({
-			readFile: () => Promise.resolve(vault.file === null ? null : structuredCloneJson(vault.file)),
+			readFile: () => {
+				if (vault.blink) { vault.blink = false; return Promise.resolve(undefined); }
+				return Promise.resolve(vault.file === null ? null : structuredCloneJson(vault.file));
+			},
 			writeFile: (data) => {
 				if (vault.locked) { return Promise.resolve(); }
 				vault.file = structuredCloneJson(data); vault.writes++;
+				vault.blink = vault.blinkAfterWrite; vault.blinkAfterWrite = false;
 				return Promise.resolve();
 			},
 			keepUnreadableFile: () => { vault.kept.push(vault.file); return Promise.resolve(); },
@@ -51,6 +58,7 @@ class Computer {
 	}
 
 	async start(): Promise<this> {
+		this.typing = false;
 		this.store = this.newStore();
 		this.settings = await this.store.load();
 		this.finished = { ...this.settings, ...this.store.heldValues };
@@ -291,6 +299,46 @@ describe('two computers running at the same time', () => {
 			expect(vault.data).toMatchObject({ templateString: 'EDITED ON B', customFolder: 'Diary' });
 		});
 
+		it.each([['locked', undefined], ['not there yet', null]])('is asked again when the file was %s at the start, with both texts', async (_name, file) => {
+			const { vault, a } = await conflict();
+			const onDisk = vault.file;
+			vault.file = file;
+			await a.start();
+			vault.file = onDisk;
+			await a.fileChanged();
+			expect(a.store.templateConflict).toBe(true);
+			expect(a.settings.templateString).toBe('TYPED ON A');
+			expect(a.finished.templateString).toBe('EDITED ON B');
+		});
+
+		it('is asked again by an edit too, also when the other text is the default one', async () => {
+			const { vault, a } = await conflict();
+			const onDisk = { ...vault.data, templateString: DEFAULT_SETTINGS.templateString };
+			vault.file = undefined;
+			await a.start();
+			vault.file = onDisk;
+			Object.assign(a.settings, { customFolder: 'Diary' });
+			Object.assign(a.finished, { customFolder: 'Diary' });
+			await a.store.saveShared(a.settings, a.finished);
+			expect(a.store.templateConflict).toBe(true);
+			expect(a.settings.templateString).toBe('TYPED ON A');
+			expect(vault.data).toMatchObject({ customFolder: 'Diary', templateString: DEFAULT_SETTINGS.templateString });
+		});
+
+		it('is over when the late file holds the text typed here, and after a reset whatever was read', async () => {
+			const { vault, a } = await conflict();
+			const onDisk = { ...vault.data, templateString: 'TYPED ON A' };
+			vault.file = undefined;
+			await a.start();
+			vault.file = onDisk;
+			await a.fileChanged();
+			expect([a.store.templateConflict, a.draft]).toEqual([false, null]);
+
+			a.draft = 'LEFT OVER';
+			a.store.resolveTemplate(a.settings, 'mine');
+			expect(a.draft).toBeNull();
+		});
+
 		it('keeps the one typed here when asked to', async () => {
 			const { vault, a } = await conflict();
 			a.store.resolveTemplate(a.settings, 'mine');
@@ -517,6 +565,18 @@ describe('a file that syncs late', () => {
 		await a.edit({ customFolder: 'Diary' });
 		expect(vault.kept).toEqual([undefined]);
 		expect(vault.data).toEqual({ settingsVersion: 5, customFolder: 'Diary' });
+	});
+
+	it('a good write that could not be read back is nobody else\'s edit', async () => {
+		const vault = new Vault();
+		vault.file = { ...FILE_018 };
+		const a = await new Computer(vault).start();
+		vault.blinkAfterWrite = true;
+		await a.edit({ templateString: 'STEP 1' });
+		expect(a.saved).toBe(false);
+		await a.edit({ templateString: 'STEP 2' });
+		expect([a.saved, a.store.templateConflict]).toEqual([true, false]);
+		expect(vault.data.templateString).toBe('STEP 2');
 	});
 
 	it('a value that makes no sense is not taken over', async () => {
