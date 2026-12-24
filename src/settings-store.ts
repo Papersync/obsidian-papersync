@@ -79,16 +79,11 @@ export class SettingsStore {
 			const file = await this.readFile();
 			const { data, changed } = this.clean(file ?? {});
 			const settings = file ? sanitizeSettings(data) : { ...DEFAULT_SETTINGS };
+			this.baseline = { ...pick(settings, SHARED_KEYS) };
+			this.otherTemplate = null;
 			// Without a readable data.json nothing is known about what the user chose, so
 			// the connection waits too: importing now would use the default template.
-			const own = file ? this.readDevice() : null;
-			if (own) {
-				Object.assign(settings, own);
-			}
-			this.origin = own ? 'device' : settings.setupComplete ? 'vault' : 'none';
-			this.baseline = { ...pick(settings, SHARED_KEYS) };
-			this.savedDevice = JSON.stringify(pick(settings, DEVICE_KEYS));
-			this.otherTemplate = null;
+			if (file) {this.connect(settings, data);}
 			if (file && changed) {
 				await this.io.writeFile({ ...data, ...this.baseline });
 			}
@@ -145,12 +140,19 @@ export class SettingsStore {
 		});
 	}
 
-	// Picks up what another computer (or a sync service) changed in data.json.
-	async mergeFile(settings: PluginSettings): Promise<Partial<SharedSettings>> {
+	// Picks up what another computer (or a sync service) changed in data.json. `late`:
+	// this is the first time there is a readable file at all, so the vault was still
+	// syncing at startup, and the connection that waited for it is in `settings` now.
+	// Whatever the user typed meanwhile is kept, like any other edit.
+	async mergeFile(settings: PluginSettings): Promise<{ changed: Partial<SharedSettings>; late: boolean }> {
 		return this.enqueue(async () => {
-			const data = await this.readFile();
+			const late = !this.hasSeenFile;
+			const file = await this.readFile();
 			// Half-written or gone: keep what we have, another change will follow.
-			return data === null ? {} : this.mergeAndWrite(settings, this.clean(data).data);
+			if (file === null) {return { changed: {}, late: false };}
+			const { data } = this.clean(file);
+			if (late && !settings.setupComplete) {this.connect(settings, data);}
+			return { changed: await this.mergeAndWrite(settings, data), late };
 		});
 	}
 
@@ -181,6 +183,14 @@ export class SettingsStore {
 		this.file = isBag(data) ? 'ok' : data === null ? 'missing' : 'unreadable';
 		this.hasSeenFile ||= this.file === 'ok';
 		return isBag(data) ? data : null;
+	}
+
+	// This computer's own connection, else the one an older version left in data.json.
+	private connect(settings: PluginSettings, data: Bag): void {
+		const own = this.readDevice();
+		Object.assign(settings, own ?? pick(sanitizeSettings(data), DEVICE_KEYS));
+		this.origin = own ? 'device' : settings.setupComplete ? 'vault' : 'none';
+		this.savedDevice = JSON.stringify(pick(settings, DEVICE_KEYS));
 	}
 
 	private readDevice(): DeviceSettings | null {

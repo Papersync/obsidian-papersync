@@ -55,7 +55,7 @@ class Computer {
 	}
 
 	async fileChanged(): Promise<Bag> {
-		return await this.store.mergeFile(this.settings) as Bag;
+		return (await this.store.mergeFile(this.settings)).changed as Bag;
 	}
 }
 

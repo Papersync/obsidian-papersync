@@ -246,6 +246,38 @@ describe('a settings file that is not there yet', () => {
 		expect(startSync).not.toHaveBeenCalled();
 	});
 
+	it('what is typed while the very first file is still being written is kept', async () => {
+		const { plugin, disk, startSync } = boot(null, { [CONNECTION]: { setupComplete: true, backendType: 'folder', folderPath: dir } });
+		await start(plugin);
+		// Obsidian can report our own write as a change while it is still going on.
+		const saveData = plugin.saveData.bind(plugin);
+		plugin.saveData = async (data: unknown) => {
+			await saveData(data);
+			plugin.saveData = saveData;
+			plugin.settings.customFolder = 'Chosen';
+			void plugin.onExternalSettingsChange();
+			await Promise.resolve();
+		};
+		plugin.settings.saveTo = 'custom';
+		plugin.settings.customFolder = 'Cho';
+		await plugin.saveSettings();
+		await plugin.saveSettings();
+
+		expect(plugin.settings).toMatchObject({ saveTo: 'custom', customFolder: 'Chosen' });
+		expect(disk.file).toMatchObject({ customFolder: 'Chosen' });
+		expect(startSync).not.toHaveBeenCalled();
+	});
+
+	it('an edit made before the late file arrives survives it', async () => {
+		const { plugin, disk } = boot(null);
+		await start(plugin);
+		plugin.settings.customFolder = 'Typed';
+		disk.file = { ...SHARED };
+		await plugin.onExternalSettingsChange();
+		expect(plugin.settings).toMatchObject({ customFolder: 'Typed', templateString: 'FROM THE VAULT' });
+		expect(disk.file).toMatchObject({ customFolder: 'Typed', templateString: 'FROM THE VAULT' });
+	});
+
 	it('says that an unreadable file is in the way, imports nothing, and keeps a copy before replacing it', async () => {
 		const { plugin, startSync, copy, disk } = boot(undefined, { [CONNECTION]: { setupComplete: true, backendType: 'folder', folderPath: dir } });
 		await start(plugin);

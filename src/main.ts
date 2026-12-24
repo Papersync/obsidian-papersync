@@ -174,11 +174,14 @@ export default class PaperSyncPlugin extends Plugin {
 	// Obsidian calls this when data.json changed on disk: another computer's edit
 	// arrived with the vault. It repaints the settings tab itself afterwards.
 	async onExternalSettingsChange(): Promise<void> {
-		if (!this.store.hasSeenFile) {
-			await this.pickUpLateFile();
-			return;
+		const { changed, late } = await this.store.mergeFile(this.settings);
+		this.applyShared(changed);
+		// The file only arrived now: start as if it had been there from the beginning.
+		if (late && this.settings.setupComplete && !this.syncEngine && !this.unloaded) {
+			logger.info('The settings file arrived');
+			this.commitSettings();
+			this.restoreConnection();
 		}
-		this.applyShared(await this.store.mergeFile(this.settings));
 	}
 
 	// Values that came from another computer are finished edits: the engine uses them
@@ -225,19 +228,6 @@ export default class PaperSyncPlugin extends Plugin {
 	// The vault was set up on another computer, but this one was never connected.
 	get isNewComputer(): boolean {
 		return this.store.origin !== 'device' && this.settings.saveTo !== '';
-	}
-
-	// No data.json at startup, or one that could not be read: the vault was still
-	// syncing. Now that it is here, start as if it had been there from the beginning.
-	private async pickUpLateFile(): Promise<void> {
-		const settings = await this.store.load();
-		if (!this.store.hasSeenFile || this.unloaded) {return;}
-		logger.info('The settings file arrived');
-		this.settings = settings;
-		this.commitSettings();
-		if (settings.setupComplete) {
-			this.restoreConnection();
-		}
 	}
 
 	private async initAsync(): Promise<void> {
@@ -344,7 +334,7 @@ export default class PaperSyncPlugin extends Plugin {
 		if (this.settings.saveTo) {return;}
 		// A guess must not replace a choice that another computer made and that only
 		// just arrived.
-		this.applyShared(await this.store.mergeFile(this.settings));
+		this.applyShared((await this.store.mergeFile(this.settings)).changed);
 		if (this.settings.saveTo) {return;}
 
 		const dest = this.scanDestination();
