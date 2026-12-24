@@ -14,6 +14,8 @@ npm run tsc            # type-check the plugin and the E2E suite
 npm test               # unit tests
 npm run test:coverage  # unit tests plus the 100% coverage gate CI enforces
 npm run test:e2e       # end-to-end tests against real Obsidian (downloads it on first run)
+npm run test:e2e:docker  # the same in Linux containers (Docker): no window opens; -- --spec <file> for one
+npm run test:e2e:mac     # the few of them that show something only on a Mac
 npm run build          # production build
 ```
 
