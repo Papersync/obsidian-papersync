@@ -180,7 +180,9 @@ describe('Settings tab', function () {
 			expect(names).toContain('Google Drive');
 			expect(names).toContain('Select your Papersync folder');
 			expect(names).not.toContain('✓ Folder sync');
-			expect(names).not.toContain('Save scans to');
+			// Where scans go is on screen before the first import, above the picker.
+			expect(names).toContain('Save scans to');
+			expect(names.indexOf('Save scans to')).toBeLessThan(names.indexOf('Google Drive'));
 			expect(names).not.toContain('Save scan images');
 			expect(names).not.toContain('Attachments folder');
 			// The template is not tied to a backend: it is shown either way (it was its
@@ -192,7 +194,7 @@ describe('Settings tab', function () {
 			// Regression test for settings.ts display-gate fix.
 			// Pre-fix, the gate was `backendType !== 'none'`, so a user mid-flow
 			// (backendType set to 'drive' but auth never completed) saw the
-			// Save scans to and Sync now rows even though no sync engine existed.
+			// Save scan images and Sync now rows even though no sync engine existed.
 			// Post-fix the gate requires either Google auth or Folder setupComplete.
 			// State is changed from the main window: window.app only exists there; on
 			// 1.13+ the settings UI is in its own window.
@@ -218,7 +220,6 @@ describe('Settings tab', function () {
 			// The storage picker MUST still render: it's where the user fixes the half-state.
 			expect(names).toContain('Google Drive');
 			// But the connected-only rows MUST NOT: there is no working sync.
-			expect(names).not.toContain('Save scans to');
 			expect(names).not.toContain('Save scan images');
 			expect(names.some((n) => n.startsWith('✓'))).toBe(false);
 			const buttons = await browser.execute(() => Array.from(document.querySelectorAll('button'))

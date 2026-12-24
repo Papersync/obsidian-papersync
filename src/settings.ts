@@ -24,7 +24,7 @@ import {
 	migrateNotesFolder,
 	resolveNotePath,
 } from '@/notes/scan-destination';
-import type { SaveTo } from '@/notes/scan-destination';
+import type { SaveTo, ScanDestination } from '@/notes/scan-destination';
 import { DEFAULT_POLL_INTERVAL_S, MAX_POLL_INTERVAL_S, MIN_POLL_INTERVAL_S } from '@/config';
 
 // A fixed sample scan used to render the note-template live preview. Deterministic
@@ -709,7 +709,14 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 	// The mode that applies now: core Daily notes is read live, so turning it off
 	// shows Custom without touching a saved Daily note choice.
 	private currentSaveTo(): 'daily' | 'custom' {
-		return effectiveSaveTo(this.plugin.settings.saveTo, getDailyNotesConfig(this.app));
+		return effectiveSaveTo(this.plugin.scanDestination().saveTo, getDailyNotesConfig(this.app));
+	}
+
+	// Editing one part of a destination that is still a guess keeps the parts the
+	// user saw, so the whole of it becomes the saved choice.
+	private async editDestination(patch: Partial<ScanDestination>): Promise<void> {
+		Object.assign(this.plugin.settings, this.plugin.scanDestination(), patch);
+		await this.plugin.saveSettings();
 	}
 
 	// Paints the Save scans to row from the current settings and Daily notes state:
@@ -721,7 +728,8 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 			return;
 		}
 		const daily = getDailyNotesConfig(this.app);
-		const mode = effectiveSaveTo(this.plugin.settings.saveTo, daily);
+		const dest = this.plugin.scanDestination();
+		const mode = effectiveSaveTo(dest.saveTo, daily);
 		ui.dropdown.value = mode;
 		if (ui.dailyOption) {
 			// A native <option> cannot show a second line, so the hint goes into the
@@ -735,7 +743,6 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 				? 'Each scan is added to this note. Follows your Daily notes folder and date format.'
 				: 'Each scan is added to this note.'
 		);
-		const dest = this.plugin.settings;
 		ui.previewLabel.setText(isFixedDestination(dest, daily) ? 'Every scan: ' : 'Today: ');
 		ui.previewPath.setText(resolveNotePath(new Date(), dest, daily));
 	}
@@ -743,6 +750,17 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 	private isConnected(): boolean {
 		const { isGoogleConnected, isFolderConnected } = this.getConnectionState();
 		return isGoogleConnected || isFolderConnected;
+	}
+
+	// Nothing was ever connected (or storage was changed on purpose), as opposed to a
+	// connection that was lost and only has to be picked again.
+	private isChoosingStorage(): boolean {
+		const { isGoogleConnected, isFolderConnected, isFolderMissing, isDriveSignedOut } = this.getConnectionState();
+		return !isGoogleConnected && !isFolderConnected && !isFolderMissing && !isDriveSignedOut;
+	}
+
+	private showsDestination(): boolean {
+		return this.isConnected() || this.isChoosingStorage();
 	}
 
 	private syncDefinitions(): SettingDefinition[] {
@@ -820,6 +838,96 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 			},
 		});
 
+		// Where scans go: the core daily note, or a custom folder and file. Render
+		// rows rather than controls: the dropdown needs a disabled option, the
+		// description carries a live preview of the path, and the two custom fields
+		// are indented under it. Shown above the storage picker too, already filled in,
+		// because connecting imports every waiting scan at once: where they go has to
+		// be on screen before that. A lost connection hides it, as before: its choice
+		// was made long ago, and the picker belongs right under the warning.
+		defs.push({
+			name: 'Save scans to',
+			desc: 'Each scan is added to this note. Daily note, or a custom folder and file.',
+			aliases: ['notes folder', 'daily note', 'folder', 'file name', 'destination', 'periodic notes'],
+			visible: () => this.showsDestination(),
+			render: (setting) => {
+				setting.setClass('papersync-save-to');
+				setting.descEl.empty();
+				const descText = setting.descEl.createDiv();
+				const preview = setting.descEl.createDiv({ cls: 'papersync-save-to-preview' });
+				const previewLabel = preview.createSpan();
+				const previewPath = preview.createEl('code');
+				setting.addDropdown((dropdown) => {
+					dropdown.addOption('daily', 'Daily note');
+					dropdown.addOption('custom', 'Custom folder and file');
+					const dailyOption = dropdown.selectEl.querySelector<HTMLOptionElement>('option[value="daily"]');
+					this.destinationUI = { descText, previewLabel, previewPath, dropdown: dropdown.selectEl, dailyOption };
+					dropdown.onChange(asyncHandler(async (value) => {
+						await this.editDestination({ saveTo: value === 'daily' ? 'daily' : 'custom' });
+						this.plugin.commitSettings(); // a dropdown pick is a finished edit
+						// Shows or hides the Folder and File name rows: a visibility
+						// change only, no re-render.
+						this.refreshDomState();
+						this.updateDestinationUI();
+					}));
+				});
+				this.updateDestinationUI();
+				return () => {
+					this.destinationUI = null;
+				};
+			},
+		});
+
+		defs.push({
+			name: 'Folder',
+			desc: '/ is the vault root. Date tokens: YYYY, MM, DD (e.g. Journal/YYYY/MM).',
+			aliases: ['notes folder', 'custom folder'],
+			visible: () => this.showsDestination() && this.currentSaveTo() === 'custom',
+			render: (setting) => {
+				setting.setClass('papersync-sub-setting');
+				setting.setClass('papersync-custom-folder');
+				setting.addText((text) =>
+					text
+						.setPlaceholder(DEFAULT_CUSTOM_FOLDER)
+						.setValue(this.plugin.scanDestination().customFolder)
+						.onChange(asyncHandler(async (value) => {
+							await this.editDestination({ customFolder: value });
+							this.updateDestinationUI();
+						}))
+				);
+			},
+		});
+
+		defs.push({
+			name: 'File name',
+			desc: 'A date format like YYYY-MM-DD, or a fixed name like Inbox to keep every scan in one note. Using Periodic Notes? Enter its folder and date format here.',
+			aliases: ['file name', 'date format', 'periodic notes'],
+			visible: () => this.showsDestination() && this.currentSaveTo() === 'custom',
+			render: (setting) => {
+				setting.setClass('papersync-sub-setting');
+				setting.setClass('papersync-custom-file');
+				setting.addText((text) =>
+					text
+						.setPlaceholder(DEFAULT_CUSTOM_FILE_NAME)
+						.setValue(this.plugin.scanDestination().customFileName)
+						.onChange(asyncHandler(async (value) => {
+							await this.editDestination({ customFileName: value });
+							this.updateDestinationUI();
+						}))
+				);
+			},
+		});
+
+		defs.push({
+			name: STRINGS.SETTINGS_CONNECT_TITLE,
+			desc: STRINGS.SETTINGS_CONNECT_DESC,
+			searchable: false,
+			visible: () => this.isChoosingStorage(),
+			render: (setting) => {
+				setting.setClass('papersync-connect-intro');
+			},
+		});
+
 		defs.push({
 			name: 'Google Drive',
 			desc: 'Sign in with your Google account',
@@ -861,86 +969,6 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 		});
 
 		// Everything below only means anything once a backend is chosen.
-		// Where scans go: the core daily note, or a custom folder and file. Render
-		// rows rather than controls: the dropdown needs a disabled option, the
-		// description carries a live preview of the path, and the two custom fields
-		// are indented under it.
-		defs.push({
-			name: 'Save scans to',
-			desc: 'Each scan is added to this note. Daily note, or a custom folder and file.',
-			aliases: ['notes folder', 'daily note', 'folder', 'file name', 'destination', 'periodic notes'],
-			visible: () => this.isConnected(),
-			render: (setting) => {
-				setting.setClass('papersync-save-to');
-				setting.descEl.empty();
-				const descText = setting.descEl.createDiv();
-				const preview = setting.descEl.createDiv({ cls: 'papersync-save-to-preview' });
-				const previewLabel = preview.createSpan();
-				const previewPath = preview.createEl('code');
-				setting.addDropdown((dropdown) => {
-					dropdown.addOption('daily', 'Daily note');
-					dropdown.addOption('custom', 'Custom folder and file');
-					const dailyOption = dropdown.selectEl.querySelector<HTMLOptionElement>('option[value="daily"]');
-					this.destinationUI = { descText, previewLabel, previewPath, dropdown: dropdown.selectEl, dailyOption };
-					dropdown.onChange(asyncHandler(async (value) => {
-						this.plugin.settings.saveTo = value === 'daily' ? 'daily' : 'custom';
-						await this.plugin.saveSettings();
-						this.plugin.commitSettings(); // a dropdown pick is a finished edit
-						// Shows or hides the Folder and File name rows: a visibility
-						// change only, no re-render.
-						this.refreshDomState();
-						this.updateDestinationUI();
-					}));
-				});
-				this.updateDestinationUI();
-				return () => {
-					this.destinationUI = null;
-				};
-			},
-		});
-
-		defs.push({
-			name: 'Folder',
-			desc: '/ is the vault root. Date tokens: YYYY, MM, DD (e.g. Journal/YYYY/MM).',
-			aliases: ['notes folder', 'custom folder'],
-			visible: () => this.isConnected() && this.currentSaveTo() === 'custom',
-			render: (setting) => {
-				setting.setClass('papersync-sub-setting');
-				setting.setClass('papersync-custom-folder');
-				setting.addText((text) =>
-					text
-						.setPlaceholder(DEFAULT_CUSTOM_FOLDER)
-						.setValue(this.plugin.settings.customFolder)
-						.onChange(asyncHandler(async (value) => {
-							this.plugin.settings.customFolder = value;
-							await this.plugin.saveSettings();
-							this.updateDestinationUI();
-						}))
-				);
-			},
-		});
-
-		defs.push({
-			name: 'File name',
-			desc: 'A date format like YYYY-MM-DD, or a fixed name like Inbox to keep every scan in one note. Using Periodic Notes? Enter its folder and date format here.',
-			aliases: ['file name', 'date format', 'periodic notes'],
-			visible: () => this.isConnected() && this.currentSaveTo() === 'custom',
-			render: (setting) => {
-				setting.setClass('papersync-sub-setting');
-				setting.setClass('papersync-custom-file');
-				setting.addText((text) =>
-					text
-						.setPlaceholder(DEFAULT_CUSTOM_FILE_NAME)
-						.setValue(this.plugin.settings.customFileName)
-						.onChange(asyncHandler(async (value) => {
-							this.plugin.settings.customFileName = value;
-							await this.plugin.saveSettings();
-							this.updateDestinationUI();
-						}))
-				);
-			},
-		});
-
 		defs.push({
 			name: 'Save scan images',
 			desc: 'Download the original scan image into your vault. If off, remove {{ps_image_file}} from your template.',
