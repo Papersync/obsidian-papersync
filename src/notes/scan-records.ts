@@ -17,18 +17,25 @@ export function listedIds(value: unknown): string[] {
 	return [value].flat().filter((id) => id != null).map(String);
 }
 
+/**
+ * A note's properties: {} when it has none, null when what stands between the "---" lines
+ * at its top is something else (text between two dividers, a list, broken YAML). Obsidian
+ * would put new properties in the place of that, so it must not be asked to write any.
+ */
+export function noteProperties(content: string): Record<string, unknown> | null {
+	const info = getFrontMatterInfo(content);
+	if (!info.exists || info.frontmatter.trim() === '') {return {};}
+	try {
+		const block: unknown = parseYaml(info.frontmatter);
+		return typeof block === 'object' && block !== null && !Array.isArray(block) ? block as Record<string, unknown> : null;
+	} catch {
+		return null;
+	}
+}
+
 // Whether the note text's own frontmatter lists the id. Unreadable YAML lists nothing.
 export function frontmatterLists(content: string, property: RecordProperty, scanId: string): boolean {
-	const info = getFrontMatterInfo(content);
-	if (!info.exists) {
-		return false;
-	}
-	try {
-		const properties = parseYaml(info.frontmatter) as Record<string, unknown> | null | undefined;
-		return listedIds(properties?.[property]).includes(scanId);
-	} catch {
-		return false;
-	}
+	return listedIds(noteProperties(content)?.[property]).includes(scanId);
 }
 
 /** Adds an id to a property inside processFrontMatter, never twice. */

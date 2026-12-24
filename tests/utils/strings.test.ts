@@ -1,6 +1,11 @@
 import { STRINGS } from '@/utils/strings';
 
 describe('STRINGS template functions', () => {
+	it('counts photos that arrived late', () => {
+		expect(STRINGS.NOTICE_PHOTO_ADDED_TO_NOTE(1)).toBe('Papersync: added a photo that arrived late to ');
+		expect(STRINGS.NOTICE_PHOTO_ADDED_TO_NOTE(2)).toBe('Papersync: added 2 photos that arrived late to ');
+	});
+
 	it('STATUS_STUCK never says synced', () => {
 		expect(STRINGS.STATUS_STUCK(1)).toBe('Papersync: 1 scan not imported');
 		expect(STRINGS.STATUS_STUCK(2)).toBe('Papersync: 2 scans not imported');

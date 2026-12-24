@@ -23,8 +23,9 @@ export class FakeVault {
 	}
 
 	put(path: string, content: string): TFile {
-		const file = this.files.get(path) ?? Object.assign(new TFile(), { path, extension: path.split('.').pop(), stat: { ctime: Date.now() } });
+		const file = this.files.get(path) ?? Object.assign(new TFile(), { path, extension: path.split('.').pop(), basename: path.split('/').pop()!.replace(/\.[^.]*$/, ''), stat: { ctime: Date.now(), mtime: 0, size: 0 } });
 		this.files.set(path, file);
+		file.stat.mtime = Date.now();
 		this.text.set(path, content);
 		return file;
 	}
@@ -34,10 +35,15 @@ export class FakeVault {
 		this.text.delete(path);
 	}
 
+	/** The file object stays the same one, as in Obsidian. */
 	rename(from: string, to: string): void {
+		const file = this.files.get(from)!;
 		const content = this.text.get(from)!;
 		this.remove(from);
-		this.put(to, content);
+		file.path = to;
+		file.basename = to.split('/').pop()!.replace(/\.[^.]*$/, '');
+		this.files.set(to, file);
+		this.text.set(to, content);
 	}
 
 	frontmatter(path: string): Record<string, unknown> | undefined {
@@ -67,6 +73,7 @@ export class FakeVault {
 			createFolder: () => Promise.resolve(),
 			process: (file: TFile, fn: (data: string) => string) => {
 				const next = fn(this.text.get(file.path)!);
+				if (next !== this.text.get(file.path)) { file.stat.mtime = Date.now(); }
 				this.text.set(file.path, next);
 				return Promise.resolve(next);
 			},
@@ -82,13 +89,16 @@ export class FakeVault {
 					[link, `${link}.md`].some((l) => f.path === l || f.path.endsWith(`/${l}`))) ?? null,
 			},
 			fileManager: {
+				// As Obsidian 1.13.4 and 1.16.2 do it: whatever is no object becomes {}, and the
+				// whole block is written anew. A list keeps its items and nothing else.
 				processFrontMatter: (file: TFile, fn: (fm: Record<string, unknown>) => void) => {
 					const content = this.text.get(file.path)!;
 					const info = getFrontMatterInfo(content);
-					const fm = (info.exists ? parseYaml(info.frontmatter) ?? {} : {}) as Record<string, unknown>;
-					fn(fm);
-					const body = info.exists ? content.slice(info.contentStart) : content;
-					this.text.set(file.path, Object.keys(fm).length > 0 ? `---\n${yaml.dump(fm)}---\n${body}` : body);
+					let block = info.exists ? parseYaml(info.frontmatter) as Record<string, unknown> : {};
+					if (typeof block !== 'object' || block === null) { block = {}; }
+					fn(block);
+					const body = content.slice(info.exists ? info.contentStart : 0);
+					this.text.set(file.path, Object.keys(block).length > 0 ? `---\n${yaml.dump(block)}---\n${body}` : body);
 					return Promise.resolve();
 				},
 			},

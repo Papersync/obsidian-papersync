@@ -16,7 +16,7 @@ const config = {
 const vault = {
 	getMarkdownFiles: () => [],
 	getAbstractFileByPath: jest.fn().mockReturnValue(null),
-	create: jest.fn().mockResolvedValue(undefined),
+	create: jest.fn((path: string) => Promise.resolve({ path })),
 	createBinary: jest.fn().mockResolvedValue(undefined),
 	createFolder: jest.fn().mockResolvedValue(undefined),
 	adapter: { read: jest.fn().mockResolvedValue(''), write: jest.fn().mockResolvedValue(undefined) },

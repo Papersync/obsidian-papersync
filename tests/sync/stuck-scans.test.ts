@@ -174,6 +174,10 @@ describe('Google Drive', () => {
 		await run();
 		expect(state.snapshot.stuck).toHaveLength(1);
 		vault.put('Notes/theirs.md', '---\npapersync-scans: [bad]\n---\nText of bad\n');
+		notices = [];
+		await run(false); // the listing began after it
+		expect(notices).toEqual([STRINGS.NOTICE_NOTHING_NEW]);
+		expect(state.snapshot.stuck).toEqual([]);
 		await retry();
 		expect(state.snapshot.stuck).toEqual([]);
 		expect(state.lastSyncTimestamp).toBe(at(10));
@@ -229,6 +233,30 @@ describe('Google Drive', () => {
 		await run();
 		expect(ids.map(textOf)).toEqual(ids.map(() => 1));
 		expect(state.lastSyncTimestamp).toBe(reached);
+	});
+
+	it('one that fails while Sync now is still downloading a late photo is not forgotten', async () => {
+		const drive = new Drive();
+		drive.files.set('old', { at: at(8) });
+		vault.put('Notes/2026-12-23.md', '---\npapersync-scans: [old]\npapersync-missing-photos: [old]\n---\nText of old\n');
+		const backend = drive.connect(at(8));
+		let discovered!: (refs: ScanListing) => Promise<void>;
+		backend.setOnScanDiscovered = (callback) => { discovered = callback; };
+		backend.findScans = () => Promise.resolve([{ id: 'old', jsonPath: 'old', imagePath: 'photo' }]);
+		let photo!: () => void;
+		backend.fetchImage = () => new Promise((resolve) => { photo = () => resolve(new ArrayBuffer(4)); });
+		const state = new SyncState(at(8));
+		const engine = new SyncEngine(backend, vault.app, { ...config, templateString: '{{ps_markdown}}\n![[{{ps_image_file}}]]\n', downloadImages: true }, new ErrorHandler(), state);
+		const syncNow = engine.forceSyncNow();
+		await settle(new Promise((resolve) => setTimeout(resolve, 100)));
+
+		drive.files.set('new', { at: at(10), error: newer() });
+		await settle(discovered(await backend.discoverUnsynced()));
+		photo();
+		await settle(syncNow);
+		expect(state.snapshot.stuck).toEqual([{ fileName: 'new.json', reason: 'scan_newer_version' }]);
+		expect(state.lastSyncTimestamp).toBe(at(8));
+		engine.stop();
 	});
 
 	it('stays behind the oldest of several', async () => {
@@ -299,6 +327,18 @@ describe('a synced folder', () => {
 		locked.mockRejectedValue(createSyncError('scan_too_large', '30 MB'));
 		await run();
 		expect(notices).toContain(STRINGS.NOTICE_SCAN_TOO_LARGE);
+		engine.stop();
+	});
+
+	it('a failed look into the folder does not end the retries of a scan', async () => {
+		const backend = new FolderBackend(dir);
+		fs.writeFileSync(file('a'), good);
+		jest.spyOn(backend, 'fetchScan').mockRejectedValueOnce(createSyncError('folder_access', 'EBUSY', true)).mockRejectedValueOnce(createSyncError('folder_access', 'EBUSY', true)).mockRejectedValueOnce(createSyncError('folder_access', 'EBUSY', true));
+		const { engine, run } = start(backend);
+		await run();
+		jest.spyOn(backend, 'discoverUnsynced').mockRejectedValueOnce(createSyncError('folder_access', 'EIO', true));
+		await settle(new Promise((resolve) => setTimeout(resolve, 200_000)));
+		expect(textOf('a')).toBe(1);
 		engine.stop();
 	});
 

@@ -5,20 +5,19 @@ import type { SyncError, SyncErrorType } from '@/errors/sync-error';
 // bytes, so only a changed file, a newer plugin or the user is worth another try.
 const FOR_GOOD = new Set<SyncErrorType>(['schema_mismatch', 'scan_newer_version', 'scan_too_large', 'obsidian_version']);
 
-// 'removed_from_note' comes from the look after writing (written-scans.ts), not from a try.
-export type StuckReason = 'removed_from_note' | Extract<
+export type StuckReason = Extract<
 	SyncErrorType,
 	'schema_mismatch' | 'scan_newer_version' | 'scan_too_large' | 'folder_access' | 'vault_write_failed' | 'drive_error' | 'permission_denied' | 'note_busy'
 >;
 // Not in here: what clears by itself (network, a file still in the cloud) and what is
 // wrong with the connection rather than with one scan.
-const REASONS: ReadonlySet<StuckReason | SyncErrorType> = new Set<StuckReason>([
+const REASONS: ReadonlySet<SyncErrorType> = new Set<StuckReason>([
 	'schema_mismatch', 'scan_newer_version', 'scan_too_large', 'folder_access', 'vault_write_failed', 'drive_error', 'permission_denied', 'note_busy',
 ]);
 
-/** The reason when it is in the scan's own file, so that waiting does not help; else null. */
-export function reasonInFile(error: SyncError): StuckReason | null {
-	return FOR_GOOD.has(error.type) && REASONS.has(error.type) ? error.type as StuckReason : null;
+/** The scan's own file is why: waiting does not help. */
+export function isForGood(error: SyncError): boolean {
+	return FOR_GOOD.has(error.type);
 }
 
 export interface StuckScan {
@@ -51,6 +50,10 @@ export class StuckScans {
 			.map(([id, { type }]) => ({ fileName: `${id}.json`, reason: type as StuckReason }));
 	}
 
+	get isEmpty(): boolean {
+		return this.entries.size === 0;
+	}
+
 	/** Upload time of the oldest one: progress is not saved past it. */
 	get earliest(): string | null {
 		return this.oldest(() => true);
@@ -74,7 +77,7 @@ export class StuckScans {
 			type: error.type,
 			revision: ref.revision,
 			createdTime: ref.createdTime,
-			forGood: !error.retriable && FOR_GOOD.has(error.type),
+			forGood: !error.retriable && isForGood(error),
 			told: true,
 		});
 	}
@@ -95,12 +98,12 @@ export class StuckScans {
 		return entry !== undefined && entry.told && entry.type === error.type && entry.revision === ref.revision;
 	}
 
-	/** Drops what the listing would have shown if it still existed. */
-	prune(listing: ScanListing): void {
+	/** Drops what the listing would have shown if it still existed, and what is in a note by now. */
+	prune(listing: ScanListing, isImported: (scanId: string) => boolean): void {
 		const listed = new Set(listing.map((ref) => ref.id));
 		const { from = '' } = listing;
 		for (const [id, { createdTime }] of this.entries) {
-			if (!listed.has(id) && (createdTime === undefined || createdTime > from)) {
+			if (isImported(id) || (!listed.has(id) && (createdTime === undefined || createdTime > from))) {
 				this.entries.delete(id);
 			}
 		}

@@ -27,7 +27,7 @@ const app = {
 	vault: {
 		getMarkdownFiles: () => [],
 		getAbstractFileByPath: () => null,
-		create: () => Promise.resolve({ path: 'P/note.md' }),
+		create: (path: string) => Promise.resolve({ path }),
 		createBinary: () => Promise.resolve(),
 		createFolder: () => Promise.resolve(),
 		adapter: { read: () => Promise.resolve(''), write: () => Promise.resolve() },

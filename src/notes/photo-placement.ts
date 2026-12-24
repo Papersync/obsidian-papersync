@@ -69,7 +69,8 @@ export function renderWithoutPhoto(template: string, context: TemplateContext): 
 const TASK_BOX = /^((?:[ \t]*>)*[ \t]*(?:[-*+]|\d+[.)])[ \t]+\[).(?=\])/;
 const TASK_DONE_DATE = / ✅ \d{4}-\d{2}-\d{2}$/;
 
-function comparable(line: string): string {
+/** The line without what ticking its task changes. */
+export function comparable(line: string): string {
 	return line.replace(TASK_BOX, '$1 ').replace(TASK_DONE_DATE, '');
 }
 

@@ -146,7 +146,6 @@ describe('The daily note template', function () {
 		const text = await readFile(notePath);
 		expect(text).toContain('The older copy\n\n***\n');
 		expect(text.split(`Body ${marker}`)).toHaveLength(2);
-		expect(await browser.execute(() => (window as unknown as { app: { loadLocalStorage: (k: string) => unknown } }).app.loadLocalStorage('papersync-written'))).toBeNull();
 	});
 
 	it('a missing template never stops an import, and the user is told', async function () {

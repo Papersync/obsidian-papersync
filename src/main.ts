@@ -13,7 +13,6 @@ import { DriveBackend } from '@/sync/drive-backend';
 import { FolderBackend } from '@/sync/folder-backend';
 import type { SyncBackend } from '@/sync/sync-backend';
 import { SyncEngine } from '@/sync/sync-engine';
-import { WrittenScans } from '@/sync/written-scans';
 import type { NoteCreatorConfig } from '@/notes/note-creator';
 import { SyncState } from '@/sync/sync-state';
 import type { SyncStateSnapshot } from '@/sync/sync-state';
@@ -32,7 +31,6 @@ declare const __DEV_MODE__: boolean;
 // Keys in Obsidian's storage for this vault on this computer.
 const CONNECTION_KEY = 'papersync-connection';
 const DRAFT_KEY = 'papersync-template-draft';
-const WRITTEN_KEY = 'papersync-written';
 const WELCOMED_KEY = 'papersync-welcomed';
 
 const SAVE_RETRY_MS = 10_000;
@@ -69,11 +67,6 @@ export default class PaperSyncPlugin extends Plugin {
 		writeDevice: (connection) => this.app.saveLocalStorage(CONNECTION_KEY, connection),
 		dailyNotes: () => getDailyNotesConfig(this.app),
 		isEditingTemplate: () => this.settingsTab?.isEditingTemplate ?? false,
-	});
-	// One for all engines: a stopped one may still be finishing a note.
-	private readonly written = new WrittenScans({
-		load: () => this.app.loadLocalStorage(WRITTEN_KEY) as unknown,
-		save: (saved) => this.app.saveLocalStorage(WRITTEN_KEY, saved),
 	});
 	private conflictAnnounced = false;
 	private saveRetry: number | null = null;
@@ -538,9 +531,7 @@ export default class PaperSyncPlugin extends Plugin {
 	private readonly graceOverride = (): unknown => this.settings.companionGraceOverrideMs;
 
 	private newEngine(backend: SyncBackend): SyncEngine {
-		const { backendType, folderPath } = this.settings;
-		this.written.open(`${backendType}:${folderPath}`);
-		return new SyncEngine(backend, this.app, this.engineConfig, this.errorHandler, this.syncState, this.graceOverride, this.written);
+		return new SyncEngine(backend, this.app, this.engineConfig, this.errorHandler, this.syncState, this.graceOverride);
 	}
 
 	// A fresh engine runs on a fresh state that has not notified anyone yet. Left

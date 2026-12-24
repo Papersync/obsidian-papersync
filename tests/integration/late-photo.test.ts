@@ -204,6 +204,34 @@ it('says so when a note cannot remember that its photo is missing', async () => 
 	expect(vault.text.get(NOTE)!.match(/Call the plumber/g)).toHaveLength(1);
 });
 
+it('a photo that cannot be read at the first try is tried again by itself in a folder, for as long as that helps', async () => {
+	const backend = new FolderBackend(dir);
+	computer(backend);
+	const [engine] = engines;
+	writeScan();
+	await importText(engine!);
+	photoArrives();
+	const busy = Object.assign(new Error('EBUSY'), { type: 'folder_access', retriable: true });
+	const fetchImage = jest.spyOn(backend, 'fetchImage').mockRejectedValueOnce(busy).mockRejectedValueOnce(busy);
+	await engine!.forceSyncNow({ quiet: true });
+	for (let i = 0; i < 100; i++) { await jest.advanceTimersByTimeAsync(1_000); await realTick(); }
+	expect(fetchImage).toHaveBeenCalledTimes(3);
+	expect(vault.text.get(NOTE)).toContain('![[Attachments/papersync-scan.jpg]]');
+	expect(jest.getTimerCount()).toBe(0);
+});
+
+it('and not when trying again cannot help', async () => {
+	const backend = new FolderBackend(dir);
+	const engine = computer(backend);
+	writeScan();
+	await importText(engine);
+	await jest.advanceTimersByTimeAsync(20_000);
+	photoArrives();
+	jest.spyOn(backend, 'fetchImage').mockRejectedValue(Object.assign(new Error('EACCES'), { type: 'folder_access', retriable: false }));
+	await engine.forceSyncNow({ quiet: true });
+	expect(jest.getTimerCount()).toBe(0);
+});
+
 it('two photos in two notes are one message, and an empty file is not a photo yet', async () => {
 	const engine = computer();
 	writeScan('a', 'Page a');

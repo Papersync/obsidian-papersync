@@ -46,7 +46,9 @@ function scans(...ids: string[]): void {
 
 // Order as in Templater's own source: 300 ms after a note was made it reads it, only then
 // says that it is working on it, runs the commands and writes the whole note back.
-function templater({ onNewNotes = true, question = false, saysSoAfter = 0, takes = 0 } = {}): Set<string> {
+// `moves`: the template begins with tp.file.move, and the note keeps its first name for
+// Templater.
+function templater({ onNewNotes = true, question = false, saysSoAfter = 0, takes = 0, moves = '' } = {}): Set<string> {
 	const pending = new Set<string>();
 	vault.community['templater-obsidian'] = { templater: { files_with_pending_templates: pending } };
 	const answered = question ? new Promise<void>((resolve) => { answer = resolve; }) : Promise.resolve();
@@ -56,12 +58,17 @@ function templater({ onNewNotes = true, question = false, saysSoAfter = 0, takes
 		void (async () => {
 			await pause(300);
 			const read = vault.text.get(file.path)!;
-			void pause(saysSoAfter).then(() => pending.add(file.path));
+			const name = file.path;
+			void pause(saysSoAfter).then(() => pending.add(name));
+			if (moves) {
+				await pause(100);
+				vault.rename(name, moves);
+			}
 			await pause(takes);
 			await answered;
 			vault.text.set(file.path, read.replace(/<%\*.*?-%>\n/g, '').replace(/<%.*?%>/g, 'fine'));
 			await pause(0);
-			pending.delete(file.path);
+			pending.delete(name);
 		})();
 	};
 	return pending;
@@ -183,6 +190,31 @@ it('a note whose time is a millisecond ahead of the clock is new all the same', 
 	await run();
 	expect(textOf('a')).toBe(0);
 	answer();
+});
+
+it.each([1_500, 8_000])('a template that moves its own note and then takes %d ms: the scan goes into the moved note, after that', async (takes) => {
+	const moved = 'Journal/2026-12-23.md';
+	templater({ takes, moves: moved });
+	scans('a');
+	start('<% await tp.file.move("Journal/" + tp.file.title) %># Day');
+	await run();
+	await wait(60_000);
+	expect(vault.text.get(moved)).toContain('fine# Day\n\n***\n\nText of a\n');
+	expect(vault.frontmatter(moved)).toEqual({ 'papersync-scans': ['a'] });
+	expect([...vault.text.values()].join('').split('Text of a\n')).toHaveLength(2);
+	expect(synced('a')).toBe(true);
+	expect(notices).toContain('Papersync: added 1 scan to 2026-12-23');
+
+	// The next one of the day joins it, as long as that note is there.
+	scans('b');
+	await run();
+	expect([...vault.files.keys()].filter((name) => name.endsWith('2026-12-23.md'))).toEqual([moved]);
+	expect(vault.text.get(moved)).toContain('Text of b\n');
+	vault.remove(moved);
+	templater();
+	scans('c');
+	await run();
+	expect(vault.text.get(NOTE)).toContain('Text of c\n');
 });
 
 it('a day at a time while a question is open, so quitting leaves one unfinished note at most', async () => {

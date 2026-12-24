@@ -14,7 +14,6 @@ import type { SyncBackend } from '@/sync/sync-backend';
 import { ErrorHandler } from '@/errors/error-handler';
 import { createSyncError } from '@/errors/sync-error';
 import type { OAuthManager } from '@/auth/oauth-manager';
-import { WrittenScans } from '@/sync/written-scans';
 import { STRINGS } from '@/utils/strings';
 import { FakeVault } from '../fake-vault';
 import { settle } from '../settle';
@@ -30,14 +29,9 @@ let vault: FakeVault;
 let notices: string[];
 let opened: string[];
 
-// What this computer remembers between two starts.
-let remembered: unknown;
-
 function sync(backend: SyncBackend = new FolderBackend(dir)): { engine: SyncEngine; state: SyncState } {
 	const state = new SyncState('');
-	const written = new WrittenScans({ load: () => remembered, save: (saved) => { remembered = JSON.parse(JSON.stringify(saved)); } });
-	written.open('here');
-	const engine = new SyncEngine(backend, vault.app, config, new ErrorHandler(), state, undefined, written);
+	const engine = new SyncEngine(backend, vault.app, config, new ErrorHandler(), state);
 	return { engine, state };
 }
 
@@ -53,7 +47,6 @@ beforeEach(() => {
 	vault = new FakeVault();
 	notices = [];
 	opened = [];
-	remembered = null;
 	jest.spyOn(obsidian, 'Notice').mockImplementation(function (m: string | DocumentFragment) {
 		notices.push(typeof m === 'string' ? m : (m.textContent ?? ''));
 	} as never);

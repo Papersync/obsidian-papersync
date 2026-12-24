@@ -128,7 +128,7 @@ describe('core Daily notes', () => {
 		['the scan goes into another note', { ...config, saveTo: 'custom' as const }, { template: 'T' }],
 	])('does nothing special when %s', async (_name, cfg, options) => {
 		const vault = options ? coreVault(options, { 'T.md': TEMPLATE }) : new FakeVault({ 'T.md': TEMPLATE });
-		const { path } = await new NoteCreator(vault.app, vault.app.vault, cfg).createOrAppend(scan(), null, 'scan-1');
+		const { note: { path } } = await new NoteCreator(vault.app, vault.app.vault, cfg).createOrAppend(scan(), null, 'scan-1');
 		expect(body(vault, path)).toBe('\n\n## 2:30 PM\n\nCall the plumber\n');
 		expect(notices).toEqual([]);
 	});

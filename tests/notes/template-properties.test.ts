@@ -60,9 +60,26 @@ describe.each([
 		const properties = vault.frontmatter(NOTE)!;
 		expect(Object.keys(properties).sort()).toEqual([...Object.keys(owner), 'about', 'n', 'papersync-scans', 'sure', 'tags'].sort());
 		expect(properties).toMatchObject({ tags: ['scan', 'p'], sure: 90, n: 3, 'papersync-scans': ['s'] });
-		expect(properties.about).toMatch(/^Plan.* at 14:30$/);
+		expect(properties.about).toBe('Plan: "a" papersync-scans: [forged] --- x: 1 at 14:30');
 		expect(body(vault)).toBe(`${kept}Text\n`);
 	});
+});
+
+it('fills in nested properties too, and keeps a title as it is written', async () => {
+	const vault = new FakeVault();
+	const template = '---\naliases: ["{{ps_title}}"]\nscan:\n  model: {{ps_model}}\n  sure: {{ps_confidence}}\nsources:\n  - name: {{ps_title}}\nfor: "{{unknown}} {{toString}}"\n---\n{{ps_markdown}}';
+	await add(vault, template, 'Text', 'Budget 2027 (draft) - v1.2 <% x %>');
+	const title = 'Budget 2027 (draft) - v1.2 <\u200B% x %\u200B>';
+	expect(vault.frontmatter(NOTE)).toEqual({
+		aliases: [title], scan: { model: 'm', sure: 90 }, sources: [{ name: title }], for: '{{unknown}} {{toString}}', 'papersync-scans': ['s'],
+	});
+});
+
+it('a name made of the scan anywhere in the block makes all of it text', async () => {
+	const vault = new FakeVault();
+	await add(vault, '---\nscan:\n  {{ps_title}}: x\n---\n{{ps_markdown}}', 'Text', 'Budget');
+	expect(body(vault)).toContain('scan:\n  Budget: x\n');
+	expect(vault.frontmatter(NOTE)).toEqual({ 'papersync-scans': ['s'] });
 });
 
 describe('a property that names the photo', () => {
@@ -81,8 +98,10 @@ describe('a property that names the photo', () => {
 		const vault = new FakeVault();
 		const creator = await add(vault, template, 'Text', undefined, null, true);
 		expect(vault.frontmatter(NOTE)).toEqual({ kind: 'page', 'papersync-scans': ['s'], 'papersync-missing-photos': ['s'] });
+		// What the user took out since stays out.
+		vault.text.set(NOTE, vault.text.get(NOTE)!.replace('kind: page\n', ''));
 		expect((await creator.addPhoto(vault.files.get(NOTE)!, scan('Text'), new ArrayBuffer(4), 's')).outcome).toBe('added');
-		expect(vault.frontmatter(NOTE)).toEqual({ cover: '[[Files/papersync-s.jpg]]', kind: 'page', 'papersync-scans': ['s'] });
+		expect(vault.frontmatter(NOTE)).toEqual({ cover: '[[Files/papersync-s.jpg]]', 'papersync-scans': ['s'] });
 		expect(body(vault)).toBe('Text\n\n![[Files/papersync-s.jpg]]\n');
 	});
 });

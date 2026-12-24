@@ -1,12 +1,10 @@
-import { App, Notice, TFile } from 'obsidian';
+import { App, Notice } from 'obsidian';
+import type { TFile } from 'obsidian';
 import type { ScanListing, SyncBackend, ScanReference } from '@/sync/sync-backend';
 import { NoteCreator } from '@/notes/note-creator';
 import type { NoteCreatorConfig } from '@/notes/note-creator';
 import type { SyncError, SyncErrorType } from '@/errors/sync-error';
-import { StuckScans, reasonInFile } from '@/sync/stuck-scans';
-import type { StuckReason, StuckScan } from '@/sync/stuck-scans';
-import { WrittenScans } from '@/sync/written-scans';
-import type { WrittenScan } from '@/sync/written-scans';
+import { StuckScans, isForGood } from '@/sync/stuck-scans';
 import { ErrorHandler, isSyncError, stateMessageFor } from '@/errors/error-handler';
 import { SyncState } from '@/sync/sync-state';
 import { isOnline } from '@/utils/platform';
@@ -16,14 +14,11 @@ import { showScansAdded } from '@/ui/added-notice';
 
 import { importedScans } from '@/notes/scan-records';
 import { LatePhotos } from '@/sync/late-photos';
+import { retryPause } from '@/sync/retry-schedule';
 import { CompanionGrace, COMPANION_GRACE_MS } from '@/sync/companion-grace';
 import type { GraceOverrideSupplier } from '@/sync/companion-grace';
 
 const BATCH_SIZE = 10;
-// When a scan failed with a retriable error (most often "not downloaded yet" on
-// an on-demand sync folder) and nothing else will rediscover it, the engine runs
-// a quiet sync again on this schedule, staying at the last step until it clears.
-export const RETRY_SCHEDULE_MS = [30_000, 60_000, 120_000, 300_000, 600_000] as const;
 // Failures that clear once the file or the network comes through: they count as
 // "waiting for download".
 const NETWORK_WAIT_ERRORS = new Set<SyncErrorType>(['icloud_offloaded', 'network_timeout']);
@@ -34,6 +29,23 @@ export const POLL_FAILURES_SHOWN = 3;
 // in a row that did not come, the rest of them wait for the next pass, which begins with
 // the ones not tried yet: a few that never come cannot keep the others from being tried.
 const MISSED_DOWNLOADS_PER_PASS = 3;
+
+// How long after writing a scan its note is looked at once more. Longer than a plugin needs
+// to start on a new note; one that is at work then is waited for.
+export const LOOK_AFTER_MS = 10_000;
+
+// A scan written into a note a moment ago. Another plugin that was filling that note in can
+// put its older copy back, so the note is looked at once more. Only for as long as Obsidian
+// runs: from then on the note's own list is the record.
+interface Look {
+	note: TFile;
+	ref: ScanReference;
+	/** On the clock that runs since the start, which nobody can set back. */
+	due: number;
+	putOff: number;
+	/** It was gone and has been written once more. */
+	again: boolean;
+}
 
 function earlier(a: string | null, b: string | null | undefined): string | null {
 	return !b ? a : a === null || b < a ? b : a;
@@ -66,8 +78,11 @@ export class SyncEngine {
 	private missedDownloads = new Map<string, number>();
 	private downloadTries = 0;
 	private lookTimer: number | null = null;
-	// How often a look had to be put off: the next one waits longer.
-	private lookStep = 0;
+	private readonly looks = new Map<string, Look>();
+	// Written into a note by this engine: never again, whatever becomes of the note.
+	private readonly written = new Set<string>();
+	// In a note, but the scan's own file could not be told so yet.
+	private readonly unmarked = new Map<string, ScanReference>();
 	// A folder that can't be written to is said once, not for every scan.
 	private saidUnmarkable = false;
 	// How many scans were waiting for download when that was last said.
@@ -98,8 +113,7 @@ export class SyncEngine {
 		state: SyncState,
 		// Test-only (settings.companionGraceOverrideMs, E2E-injected, never persisted
 		// across a load): a shorter companion grace so specs need not wait it out.
-		graceOverride?: GraceOverrideSupplier,
-		private readonly written: WrittenScans = new WrittenScans()
+		graceOverride?: GraceOverrideSupplier
 	) {
 		this.companionGrace = new CompanionGrace(() => this.forceSyncNow({ quiet: true }), graceOverride);
 		this.backend = backend;
@@ -129,8 +143,6 @@ export class SyncEngine {
 
 	start(): void {
 		this.active = true;
-		this.state.setStuck(this.stuckScans);
-		this.scheduleLook();
 		this.companionGrace.resume();
 		if (!this.backend.needsNetwork) {
 			this.backend.start();
@@ -154,6 +166,8 @@ export class SyncEngine {
 		this.rerunRequested = false;
 		this.clearRetryTimer();
 		this.clearLookTimer();
+		this.looks.clear();
+		this.unmarked.clear();
 		this.latePhotos.stop();
 		this.companionGrace.pause();
 		window.removeEventListener('online', this.handleOnline);
@@ -180,25 +194,24 @@ export class SyncEngine {
 		}
 
 		try {
+			// First, because it can take long and a listing must not be old when it is used:
+			// what another pass did meanwhile would count as gone. And before the answer to
+			// Sync now: with a photo added, "nothing new" is wrong.
+			const answer = !await this.latePhotos.run(!quiet) && !quiet;
 			const refs = await this.backend.discoverUnsynced();
 			this.companionGrace.retain(refs.filter((ref) => !ref.imported).map((ref) => ref.id));
 			this.sourceUnavailable = false;
 			this.pollFailures = 0;
-			// Before the answer to Sync now: with a photo added, "nothing new" is wrong.
-			const answer = !await this.latePhotos.run(!quiet) && !quiet;
 			if (refs.length > 0) {
 				await this.processBatch(refs, answer);
 			} else {
-				this.nothingListed(refs);
+				await this.nothingListed(refs);
 				this.state.recordSyncCompleted(0);
 				if (answer) {
 					new Notice(this.nothingImportedNotice());
 				}
 			}
 		} catch (err) {
-			// Stop companion polling on a real discovery/access failure; the backend
-			// retains its normal reconnect/poll recovery.
-			this.companionGrace.retain([]);
 			// Classify to surface the real reason (the Drive API body, a token issue,
 			// etc.) instead of a generic "error", both to the user and for debugging.
 			// The log always keeps the raw detail; stateMessageFor() decides what the
@@ -206,6 +219,8 @@ export class SyncEngine {
 			const syncError = this.errorHandler.classify(err);
 			logger.error(`Force sync failed: ${syncError.message}`);
 			this.state.recordError(stateMessageFor(syncError));
+		} finally {
+			this.scheduleNext();
 		}
 	}
 
@@ -219,11 +234,9 @@ export class SyncEngine {
 		}
 
 		try {
+			await this.markAgain();
 			// In a note already, wherever it was written: nothing is waiting for it any more.
-			for (const { id } of refs.filter((ref) => ref.imported)) {
-				this.companionGrace.complete(id);
-				this.stuck.delete(id);
-			}
+			for (const { id } of refs.filter((ref) => ref.imported)) {this.companionGrace.complete(id);}
 			const open = refs.filter((ref) => !ref.imported);
 			this.forgetUnlisted(refs, open);
 			// Read once per batch so a settings edit cannot change attachment
@@ -286,7 +299,6 @@ export class SyncEngine {
 			// (saveProgress).
 			let earliestFailureTime: string | null = null;
 			// Scans a note already lists are behind us without having been opened.
-			// So are those that are looked after by name from here on.
 			const processedTimes = refs.filter((ref) => ref.imported || this.written.has(ref.id)).flatMap((ref) => ref.createdTime ?? []);
 			let missedInARow = 0;
 
@@ -336,12 +348,11 @@ export class SyncEngine {
 								this.pendingNetwork.delete(ref.id);
 								return 'waiting-image';
 							}
-							const note = await this.noteCreator.createOrAppend(scanFile, imageData, ref.id, {
-								beforeWrite: (path) => this.written.put({ id: ref.id, path, wrote: false, marked: false, again: false }),
-							});
+							const { note, added } = await this.noteCreator.createOrAppend(scanFile, imageData, ref.id);
+							this.written.add(ref.id);
 							// Also when the note held it already: what was seen there may be old.
-							this.written.put({ id: ref.id, path: note.path, wrote: true, marked: false, again: false });
-							if (note.added) {
+							this.looks.set(ref.id, { note, ref, due: performance.now() + LOOK_AFTER_MS, putOff: 0, again: false });
+							if (added) {
 								addedTo.push(note.path);
 								if (downloadImages && imageData === null) {this.latePhotos.importedWithoutPhoto(ref.id);}
 							}
@@ -350,8 +361,6 @@ export class SyncEngine {
 							this.companionGrace.complete(ref.id);
 							return 'synced';
 						} catch (err) {
-							// Nothing was written: the next pass does it as if for the first time.
-							if (!(this.written.get(ref.id)?.wrote ?? true)) {this.written.drop(ref.id);}
 							// Real access/write failures use normal recovery, not a one-second
 							// expired-companion poll loop.
 							this.companionGrace.complete(ref.id);
@@ -426,7 +435,7 @@ export class SyncEngine {
 			}
 
 			this.saveProgress(processedTimes, earliestFailureTime);
-			this.state.setStuck(this.stuckScans);
+			this.state.setStuck(this.stuck.list);
 
 			if (addedTo.length > 0) {
 				showScansAdded(this.app, addedTo);
@@ -462,14 +471,9 @@ export class SyncEngine {
 		if (this.companionGrace.pendingCount > 0) {
 			return STRINGS.NOTICE_WAITING_FOR_DOWNLOAD(this.companionGrace.pendingCount);
 		}
-		return this.stuckScans.length > 0
-			? STRINGS.NOTICE_NOTHING_NEW_SKIPPED(this.stuckScans.length)
+		return this.stuck.list.length > 0
+			? STRINGS.NOTICE_NOTHING_NEW_SKIPPED(this.stuck.list.length)
 			: this.nothingNewNotice();
-	}
-
-	/** For Settings: what did not import, and what did not stay in its note. */
-	private get stuckScans(): StuckScan[] {
-		return [...this.stuck.list, ...this.written.stopped];
 	}
 
 	private nothingNewNotice(): string {
@@ -494,10 +498,11 @@ export class SyncEngine {
 	}
 
 	// A complete listing without a scan in it.
-	private nothingListed(listing: ScanListing): void {
+	private async nothingListed(listing: ScanListing): Promise<void> {
 		this.forgetUnlisted(listing, []);
 		this.saveProgress([], null);
-		this.state.setStuck(this.stuckScans);
+		this.state.setStuck(this.stuck.list);
+		await this.markAgain();
 	}
 
 	// A complete listing shows every scan that is still to be imported, so whatever was
@@ -509,130 +514,85 @@ export class SyncEngine {
 				if (!listed.has(id)) {waiting.delete(id);}
 			}
 		}
-		this.stuck.prune(listing);
+		if (!this.stuck.isEmpty) {
+			const imported = importedScans(this.app);
+			this.stuck.prune(listing, (id) => imported.has(id));
+		}
 	}
 
-	// Says in the scan's own file that it is imported, for every other computer. When that
-	// fails the look at the note, a little later, does it.
-	private async mark(ref: ScanReference): Promise<boolean> {
+	// Says in the scan's own file that it is imported, for every other computer.
+	private async mark(ref: ScanReference): Promise<void> {
+		this.unmarked.delete(ref.id);
 		try {
 			await this.backend.markSynced(ref);
-			this.written.change(ref.id, { marked: true });
-			return true;
 		} catch (err) {
 			const error = this.errorHandler.classify(err);
-			logger.warn(`Scan ${ref.id} is imported but not marked yet: ${error.message}`);
-			// The file is gone: there is nothing to mark. A file that can't be written to
-			// stays as it is, and the note is what says that its scan is in.
-			if (error.retriable) {return false;}
-			if (error.type !== 'scan_missing' && !this.saidUnmarkable) {
+			logger.warn(`Scan ${ref.id} is imported but not marked: ${error.message}`);
+			if (error.retriable) {
+				this.unmarked.set(ref.id, ref);
+			} else if (error.type !== 'scan_missing' && !this.saidUnmarkable) {
+				// The note is what says that the scan is in.
 				this.saidUnmarkable = true;
 				this.errorHandler.surface(error);
 			}
-			return true;
 		}
 	}
 
-	// Looks once more at the scans written a moment ago, or before Obsidian was closed. One
-	// that is in a note is done, and only the note remembers it from then on. Returns the
-	// notes something was written into again.
-	private async lookAtWritten(): Promise<string[]> {
-		const written: string[] = [];
-		const { due } = this.written;
-		// A batch is running: it asks for the next look when it ends.
-		if (!this.state.tryStartSync()) {return written;}
-		let putOff = false;
+	private async markAgain(): Promise<void> {
+		for (const ref of [...this.unmarked.values()]) {await this.mark(ref);}
+	}
+
+	private async lookAgain(): Promise<void> {
+		// A batch is running: the next look is asked for when it ends.
+		if (!this.state.tryStartSync()) {return;}
 		try {
-			for (const scan of due) {
-				if (!this.active) {break;}
-				try {
-					putOff = !await this.lookAt(scan, written) || putOff;
-				} catch (err) {
+			// Stopping sync empties it.
+			for (const [scanId, look] of this.looks) {
+				if (look.due > performance.now()) {continue;}
+				const pause = await this.lookAt(scanId, look).catch((err: unknown) => {
 					const error = this.errorHandler.classify(err);
-					logger.warn(`Could not look after scan ${scan.id}: ${error.message}`);
-					const reason = reasonInFile(error);
-					if (error.type === 'scan_missing') {
-						this.written.drop(scan.id);
-					} else if (reason !== null) {
-						this.stopWriting(scan, reason);
-					} else {
-						putOff = true;
-					}
-				}
+					logger.warn(`Could not look after scan ${scanId}: ${error.message}`);
+					return isForGood(error) || error.type === 'scan_missing' ? null : retryPause(look.putOff++);
+				});
+				if (pause === null) {this.looks.delete(scanId);}
+				look.due = performance.now() + (pause ?? 0);
 			}
 		} finally {
-			this.lookStep = putOff ? this.lookStep + 1 : 0;
-			this.state.setStuck(this.stuckScans);
 			this.state.setSyncing(false);
 			this.afterBatch();
 		}
-		return written;
 	}
 
-	/** False when it has to be looked at again without anything having been done. */
-	private async lookAt(scan: WrittenScan, written: string[]): Promise<boolean> {
-		const { vault } = this.app;
-		const file = vault.getAbstractFileByPath(scan.path);
-		const note = file instanceof TFile ? file : null;
-		if (note && this.noteCreator.isBusy(note)) {return false;}
-
-		// In that note, or in another one since it was renamed or split up. What Obsidian
-		// remembers of that note itself can be older than the note.
-		const inNote = (note !== null && await this.noteCreator.lists(note, scan.id))
-			|| importedScans(this.app, note).has(scan.id);
+	/** Null when there is nothing more to look for, else how long to wait for the next look. */
+	private async lookAt(scanId: string, look: Look): Promise<number | null> {
+		const { note } = look;
 		// The user deleted the note: that is an answer too.
-		const deleted = note === null && scan.wrote;
-		if (scan.marked && (inNote || deleted)) {
-			this.written.drop(scan.id);
-			return true;
+		if (this.app.vault.getAbstractFileByPath(note.path) !== note) {return null;}
+		if (this.noteCreator.isBusy(note)) {return retryPause(look.putOff++);}
+		const listed = await this.noteCreator.lists(note, scanId);
+		// What Obsidian remembers of this note itself can be older than the note.
+		if (listed || importedScans(this.app, note).has(scanId)) {return null;}
+		if (look.again) {
+			if (listed === false) {new Notice(STRINGS.NOTICE_GONE_FROM_NOTE(note.basename), 0);}
+			return null;
 		}
-
-		if (this.backend.needsNetwork && !isOnline()) {return false;}
-		const [ref] = await this.backend.findScans?.([scan.id]) ?? [];
-		if (!ref) {
-			// Its file is gone, or it was in a place that is no longer connected.
-			this.written.drop(scan.id);
-			return true;
-		}
-		if (!inNote && !deleted) {
-			if (scan.again) {
-				this.stopWriting(scan, 'removed_from_note');
-				return true;
-			}
-			const path = await this.writeAgain(scan, ref);
-			if (path !== null) {
-				written.push(path);
-				return true;
-			}
-		}
-		if (!scan.marked && !await this.mark(ref)) {return false;}
-		this.written.drop(scan.id);
-		return true;
-	}
-
-	// The note it was written into, or null when that held its text after all.
-	private async writeAgain(scan: WrittenScan, ref: ScanReference): Promise<string | null> {
-		logger.warn(`Scan ${scan.id} is no longer in ${scan.path}, writing it again`);
-		const scanFile = await this.backend.fetchScan(ref);
-		const imageData = this.noteCreator.config.downloadImages ? await this.backend.fetchImage(ref) : null;
-		const note = await this.noteCreator.createOrAppend(scanFile, imageData, scan.id, { again: true });
-		this.written.put({ ...scan, path: note.path, wrote: true, again: scan.wrote });
-		return note.added ? note.path : null;
-	}
-
-	private stopWriting(scan: WrittenScan, reason: StuckReason): void {
-		this.written.change(scan.id, { stopped: reason });
-		if (reason === 'removed_from_note') {new Notice(STRINGS.NOTICE_REMOVED_FROM_NOTE, 0);}
+		logger.warn(`Scan ${scanId} is no longer in ${note.path}, writing it again`);
+		const scanFile = await this.backend.fetchScan(look.ref);
+		const imageData = this.noteCreator.config.downloadImages ? await this.backend.fetchImage(look.ref) : null;
+		if (!this.active) {return null;}
+		const result = await this.noteCreator.createOrAppend(scanFile, imageData, scanId, true);
+		if (!result.added) {return null;}
+		Object.assign(look, { note: result.note, putOff: 0, again: true });
+		return LOOK_AFTER_MS;
 	}
 
 	private scheduleLook(): void {
-		const { nextIn } = this.written;
-		if (!this.active || this.lookTimer !== null || nextIn === null) {return;}
-		const pause = this.lookStep === 0 ? 0 : RETRY_SCHEDULE_MS[Math.min(this.lookStep, RETRY_SCHEDULE_MS.length) - 1]!;
+		if (this.lookTimer !== null || this.looks.size === 0) {return;}
+		const due = Math.min(...[...this.looks.values()].map((look) => look.due));
 		this.lookTimer = window.setTimeout(() => {
 			this.lookTimer = null;
-			void this.lookAtWritten();
-		}, Math.max(nextIn, pause));
+			void this.lookAgain();
+		}, Math.max(0, due - performance.now()));
 	}
 
 	private clearLookTimer(): void {
@@ -646,12 +606,9 @@ export class SyncEngine {
 	// is past.
 	async retryStuck(): Promise<void> {
 		this.stuck.retryAll();
-		this.written.retryStopped();
 		this.sessionCursor = this.state.lastSyncTimestamp;
 		this.backend.updateLastSyncTimestamp?.(this.sessionCursor);
-		const added = await this.lookAtWritten();
-		if (added.length > 0) {showScansAdded(this.app, added);}
-		await this.forceSyncNow({ quiet: added.length > 0 });
+		await this.forceSyncNow();
 	}
 
 	// A background poll failed (the backend reports only while running, so never
@@ -671,7 +628,7 @@ export class SyncEngine {
 	private handleEmptyPoll(listing: ScanListing): void {
 		this.pollFailures = 0;
 		const waited = this.pendingNetwork.size > 0;
-		this.nothingListed(listing);
+		void this.nothingListed(listing).then(() => this.scheduleNext());
 		if (this.state.status === 'error' || waited) {
 			this.state.recordSyncCompleted(this.companionGrace.pendingCount);
 		}
@@ -686,19 +643,23 @@ export class SyncEngine {
 			void this.forceSyncNow({ quiet: true });
 			return;
 		}
+		this.scheduleNext();
+	}
+
+	private scheduleNext(): void {
+		if (!this.active) {return;}
 		this.scheduleRetry();
 		this.scheduleLook();
 	}
 
 	private scheduleRetry(): void {
-		if (this.retryLater.size === 0 || this.backend.polls) {
+		if ((this.retryLater.size === 0 && this.unmarked.size === 0) || this.backend.polls) {
 			this.clearRetryTimer();
 			this.retryStep = 0;
 			return;
 		}
 		if (this.retryTimer !== null) {return;}
-		const delay = RETRY_SCHEDULE_MS[Math.min(this.retryStep, RETRY_SCHEDULE_MS.length - 1)]!;
-		this.retryStep++;
+		const delay = retryPause(this.retryStep++);
 		logger.info(`Retrying ${this.retryLater.size} failed scan(s) in ${delay / 1000}s`);
 		this.retryTimer = window.setTimeout(() => {
 			this.retryTimer = null;

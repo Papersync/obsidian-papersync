@@ -3,6 +3,8 @@ import type { ScanReference, SyncBackend } from '@/sync/sync-backend';
 import type { NoteCreator } from '@/notes/note-creator';
 import { notesMissingPhotos } from '@/notes/scan-records';
 import { showPhotoNotPlaced, showPhotosAdded } from '@/ui/added-notice';
+import { isSyncError } from '@/errors/error-handler';
+import { retryPause } from '@/sync/retry-schedule';
 import { errorMessage } from '@/utils/error-message';
 import { logger } from '@/utils/logger';
 
@@ -27,6 +29,7 @@ export class LatePhotos {
 	private running = false;
 	private again = false;
 	private timer: number | null = null;
+	private failures = 0;
 
 	constructor(
 		private readonly app: App,
@@ -87,6 +90,8 @@ export class LatePhotos {
 				told = await this.add(ref, waiting.get(ref.id)!, addedTo) || told;
 			} catch (err) {
 				logger.warn(`Could not add the photo of scan ${ref.id}: ${errorMessage(err)}`);
+				// A folder does not list it again by itself.
+				if (!this.backend.polls && isSyncError(err) && err.retriable) {this.runIn(retryPause(this.failures++));}
 			}
 		}
 		if (addedTo.length > 0) {
@@ -101,12 +106,16 @@ export class LatePhotos {
 		this.firstSeen.set(scanId, seen);
 		const left = seen + OTHER_COMPUTER_WAIT_MS - Date.now();
 		if (left <= 0) {return true;}
+		this.runIn(left);
+		return false;
+	}
+
+	private runIn(ms: number): void {
 		this.timer ??= window.setTimeout(() => {
 			this.timer = null;
 			this.nextCheck = 0;
 			void this.run(false);
-		}, left);
-		return false;
+		}, ms);
 	}
 
 	private async add(ref: ScanReference, files: TFile[], addedTo: string[]): Promise<boolean> {
@@ -124,6 +133,7 @@ export class LatePhotos {
 				told = true;
 			}
 		}
+		this.failures = 0;
 		this.importedHere.delete(ref.id);
 		this.firstSeen.delete(ref.id);
 		return told;

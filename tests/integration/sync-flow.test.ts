@@ -246,7 +246,7 @@ it('stops companion polling when an expired wait hits a real image access error'
 	} finally{engine.stop();jest.useRealTimers();}
 });
 
-it('stops companion polling when discovery loses access to its source',async () => {
+it('goes on waiting for a photo when a look into the source fails, less and less often, and imports when it can',async () => {
 	jest.useFakeTimers();
 	const backend=createMockBackend();
 	(backend.fetchImage as jest.Mock).mockResolvedValue(null);
@@ -256,8 +256,10 @@ it('stops companion polling when discovery loses access to its source',async () 
 		await engine.forceSyncNow();
 		(backend.discoverUnsynced as jest.Mock).mockRejectedValue(new Error('permission denied'));
 		await jest.advanceTimersByTimeAsync(60_000);
-		expect(jest.getTimerCount()).toBe(0);
 		expect(state.status).toBe('error');
 		expect(backend.markSyncedCalls).toHaveLength(0);
+		(backend.discoverUnsynced as jest.Mock).mockResolvedValue([{ id: '2026-04-12-143000', jsonPath: 'j', imagePath: '' }]);
+		await jest.advanceTimersByTimeAsync(10_000);
+		expect(backend.markSyncedCalls).toHaveLength(1);
 	}finally{engine.stop();jest.useRealTimers();}
 });

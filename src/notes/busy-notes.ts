@@ -5,7 +5,7 @@ import { createSyncError } from '@/errors/sync-error';
 // A command can wait for the web, or for as long as the user leaves a question open.
 // Writing into the note meanwhile would be for nothing, so the import waits a little.
 // This is a courtesy, not a guarantee: timers can be late and other plugins do the same
-// unseen. What makes sure that a scan arrived is the look afterwards (WrittenScans).
+// unseen. What makes sure that a scan arrived is the look afterwards (SyncEngine).
 
 const TEMPLATER_ID = 'templater-obsidian';
 // Templater looks at a new note 300 ms after it was created.
@@ -25,26 +25,43 @@ function busyError(path: string): Error {
 export class BusyNotes {
 	// Notes that were still busy after a full wait: the next scan for one does not wait
 	// as long again.
-	private readonly waitedFor = new Set<string>();
+	private readonly waitedFor = new Set<TFile>();
+	// What a note was called when it was made. A template can move or rename its own note,
+	// and Templater goes on calling it by that name until it is done.
+	private readonly madeAs = new WeakMap<TFile, string>();
+	// Notes that were moved that way, by the path they were made under.
+	private readonly moved = new Map<string, TFile>();
 
 	constructor(private readonly app: App) {}
 
+	/** The note made under this path, when its own template moved it away. */
+	movedFrom(path: string): TFile | null {
+		const file = this.moved.get(path);
+		return file && this.app.vault.getAbstractFileByPath(file.path) === file ? file : null;
+	}
+
+	made(file: TFile): void {
+		this.madeAs.set(file, file.path);
+	}
+
 	/** Resolves once the note may be written. Throws `note_busy` when that takes too long. */
 	async settled(file: TFile): Promise<void> {
-		const tries = this.waitedFor.has(file.path) ? 1 : WAIT_MS / POLL_MS;
+		const tries = this.waitedFor.has(file) ? 1 : WAIT_MS / POLL_MS;
 		// A note that was busy has to be free twice in a row: when Obsidian stalls, this timer
 		// can run before the one Templater starts with.
 		let free = 1;
 		for (let i = 1; ; i++) {
 			free = this.isBusy(file) ? 0 : free + 1;
+			const madeAs = this.madeAs.get(file);
+			if (madeAs !== undefined && madeAs !== file.path) {this.moved.set(madeAs, file);}
 			if (free > 1) {break;}
 			if (i >= tries) {
-				this.waitedFor.add(file.path);
+				this.waitedFor.add(file);
 				throw busyError(file.path);
 			}
 			await new Promise((resolve) => window.setTimeout(resolve, POLL_MS));
 		}
-		this.waitedFor.delete(file.path);
+		this.waitedFor.delete(file);
 	}
 
 	/**
@@ -55,8 +72,8 @@ export class BusyNotes {
 	refuseMoreQuestions(noteText: string): void {
 		const { pending } = this;
 		if (pending === null || !noteText.includes('<%')) {return;}
-		const open = [...this.waitedFor].find((path) => pending.has(path));
-		if (open !== undefined) {throw busyError(open);}
+		const open = [...this.waitedFor].find((file) => this.isPending(file, pending));
+		if (open) {throw busyError(open.path);}
 	}
 
 	isBusy(file: TFile): boolean {
@@ -64,7 +81,11 @@ export class BusyNotes {
 		if (pending === null) {return false;}
 		// The time on a new file can be a moment ahead of the clock. Hours ahead means that the
 		// clock was set back.
-		return pending.has(file.path) || Math.abs(Date.now() - file.stat.ctime) < NEW_NOTE_MS;
+		return this.isPending(file, pending) || Math.abs(Date.now() - file.stat.ctime) < NEW_NOTE_MS;
+	}
+
+	private isPending(file: TFile, pending: Set<unknown>): boolean {
+		return pending.has(file.path) || pending.has(this.madeAs.get(file));
 	}
 
 	// The notes Templater is working on, null when it is off or does not say.

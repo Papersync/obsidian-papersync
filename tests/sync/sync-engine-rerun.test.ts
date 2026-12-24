@@ -1,7 +1,8 @@
 // A discovery that lands while a batch runs is not dropped, and a scan that
 // failed with a retriable error is retried on a schedule when the backend does
 // not poll on its own.
-import { SyncEngine, RETRY_SCHEDULE_MS } from '@/sync/sync-engine';
+import { SyncEngine } from '@/sync/sync-engine';
+import { RETRY_SCHEDULE_MS } from '@/sync/retry-schedule';
 import { SyncState } from '@/sync/sync-state';
 import { ErrorHandler } from '@/errors/error-handler';
 import { createSyncError } from '@/errors/sync-error';
