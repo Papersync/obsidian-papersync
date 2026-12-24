@@ -31,6 +31,20 @@ describe('FolderBackend.fetchImage', () => {
 	});
 });
 
+describe('FolderBackend.findScans', () => {
+	it('finds imported scans again, with their photo once it is there', async () => {
+		const tmp = makeTempDir();
+		fs.writeFileSync(path.join(tmp, 'a.json'), '{"synced":true}');
+		fs.writeFileSync(path.join(tmp, '.b.json.icloud'), '');
+		fs.writeFileSync(path.join(tmp, 'a.png'), 'x');
+		await expect(new FolderBackend(tmp).findScans(['a', 'b', 'gone'])).resolves.toEqual([
+			{ id: 'a', jsonPath: path.join(tmp, 'a.json'), imagePath: path.join(tmp, 'a.png') },
+			{ id: 'b', jsonPath: path.join(tmp, 'b.json'), imagePath: '' },
+		]);
+		fs.rmSync(tmp, { recursive: true, force: true });
+	});
+});
+
 describe('FolderBackend.start watcher', () => {
 	let tmp: string;
 	let backend: FolderBackend;
@@ -44,6 +58,17 @@ describe('FolderBackend.start watcher', () => {
 		backend.stop();
 		fs.rmSync(tmp, { recursive: true, force: true });
 	});
+
+	it('looks again when a photo lands, and tells that there was nothing new', async () => {
+		const succeeded = jest.fn();
+		backend.setOnPollResult({ succeeded });
+		backend.start();
+		await new Promise((r) => setTimeout(r, 700));
+		expect(succeeded).toHaveBeenCalledTimes(1);
+		fs.writeFileSync(path.join(tmp, 'late.jpg'), 'photo');
+		await new Promise((r) => setTimeout(r, 900));
+		expect(succeeded).toHaveBeenCalledTimes(2);
+	}, 15000);
 
 	it('fires the discovery callback when a new JSON file lands', async () => {
 		const seen: string[] = [];

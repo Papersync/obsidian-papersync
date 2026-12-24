@@ -24,6 +24,9 @@ export const STRINGS = {
 	// Followed by a link: the note's name, or "Open the last one".
 	NOTICE_ADDED_TO_NOTE: (scans: number) => `Papersync: added ${scans} ${scans === 1 ? 'scan' : 'scans'} to `,
 	NOTICE_ADDED_TO_NOTES: (scans: number, notes: number) => `Papersync: added ${scans} scans to ${notes} notes. `,
+	NOTICE_PHOTO_ADDED_TO_NOTE: (photos: number) => `Papersync: added ${photos === 1 ? 'a photo' : `${photos} photos`} that arrived late to `,
+	NOTICE_PHOTOS_ADDED_TO_NOTES: (photos: number, notes: number) => `Papersync: added ${photos} photos that arrived late to ${notes} notes. `,
+	NOTICE_PHOTO_NOT_PLACED: (imageName: string) => `Papersync: the photo of a scan arrived late, and its text was changed or moved since. The note was left as it is. The photo is saved as ${imageName}, so you can add it yourself. Open `,
 	NOTICE_OPEN_LAST_NOTE: 'Open the last one',
 	NOTICE_NOTE_GONE: (name: string) => `Papersync: the note "${name}" was moved or deleted`,
 	NOTICE_TEMPLATE_CONFLICT: 'Papersync: your note template was changed on another computer while you edited it here. Choose which one to keep in the Papersync settings.',

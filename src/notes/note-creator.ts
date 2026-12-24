@@ -1,4 +1,4 @@
-import { App, Notice, Vault, TFile, getFrontMatterInfo, normalizePath, parseYaml } from 'obsidian';
+import { App, Notice, Vault, TFile, normalizePath } from 'obsidian';
 import { scanTitle } from '@papersync/scan-format';
 import { renderTemplate } from '@/notes/template-engine';
 import { MAX_SUMMARY_CHARS, MAX_TITLE_CHARS, clampLength, neutralizeMarkdown } from '@/notes/untrusted-text';
@@ -10,11 +10,14 @@ import type { DailyNotesConfig } from '@/utils/daily-notes';
 import { folderPattern, resolveNotePath } from '@/notes/scan-destination';
 import type { SaveTo } from '@/notes/scan-destination';
 import { dailyNoteStart, hasBody } from '@/notes/daily-template';
+import { placePhoto, renderWithoutPhoto } from '@/notes/photo-placement';
+import type { TextOnlyEntry } from '@/notes/photo-placement';
+import { MISSING_PHOTOS_PROPERTY, SCANS_PROPERTY, addToProperty, frontmatterLists, listedIds, removeFromProperty } from '@/notes/scan-records';
 import { ensureFolderExists } from '@/utils/vault';
 import { logger } from '@/utils/logger';
 import { STRINGS } from '@/utils/strings';
 
-// The plugin-owned frontmatter list of scan ids already written into a note. The
+// The note lists the scans written into it (papersync-scans, see scan-records.ts). The
 // import checks it before appending, so a scan whose "synced" flag could not be
 // written back (a failed Drive PATCH, a read-only JSON) is never appended twice when
 // it is retried or rediscovered. Ids are stored raw.
@@ -30,26 +33,6 @@ import { STRINGS } from '@/utils/strings';
 // The list is checked twice: in the metadata cache first (no write at all when it
 // lists the id), then in the note's own text inside the atomic append, since the
 // cache can lag behind the file.
-export const SCANS_PROPERTY = 'papersync-scans';
-
-// The ids a papersync-scans value lists: a list, a lone scalar, or nothing.
-function listedIds(value: unknown): string[] {
-	return [value].flat().filter((id) => id != null).map(String);
-}
-
-// Whether the note text's own frontmatter lists the id. Unreadable YAML lists nothing.
-function frontmatterLists(content: string, scanId: string): boolean {
-	const info = getFrontMatterInfo(content);
-	if (!info.exists) {
-		return false;
-	}
-	try {
-		const properties = parseYaml(info.frontmatter) as Record<string, unknown> | null | undefined;
-		return listedIds(properties?.[SCANS_PROPERTY]).includes(scanId);
-	} catch {
-		return false;
-	}
-}
 
 // Closed-test notes carry `%% papersync:<id> %%` comments from the earlier scheme,
 // each on a line of its own at the end of its block. They still count as "already
@@ -82,6 +65,12 @@ export interface ImportedNote {
 	added: boolean;
 }
 
+export interface AddedPhoto {
+	// 'settled': the note no longer asks for this photo, nothing was done.
+	outcome: 'added' | 'changed' | 'settled';
+	imageName: string;
+}
+
 export class NoteCreator {
 	private app: App;
 	private vault: Vault;
@@ -106,15 +95,6 @@ export class NoteCreator {
 		const createdDate = new Date(scanFile.createdAt);
 		const dailyConfig = getDailyNotesConfig(this.app);
 
-		// {{ps_scan_date_short}} keeps the Daily notes format (YYYY-MM-DD with Daily
-		// notes off), moment-formatted like Obsidian's own daily-note names.
-		const dateShort = momentOf(createdDate).format(dailyConfig.format);
-		const h24 = createdDate.getHours();
-		const minutes = String(createdDate.getMinutes()).padStart(2, '0');
-		const time24 = `${String(h24).padStart(2, '0')}:${minutes}`;
-		const h12 = h24 % 12 || 12;
-		const ampm = h24 < 12 ? 'AM' : 'PM';
-		const time12 = `${h12}:${minutes} ${ampm}`;
 		// The daily note (folder and format read live) or the custom folder and file.
 		const notePath = resolveNotePath(createdDate, config, dailyConfig);
 
@@ -139,47 +119,10 @@ export class NoteCreator {
 			imagePath = await saveImageToVault(this.vault, imageData, attachmentsFolder, scanId);
 		}
 
-		const context: TemplateContext = {
-			ps_scan_date: scanFile.createdAt,
-			ps_scan_date_short: dateShort,
-			ps_scan_time: time12,
-			ps_scan_time_24h: time24,
-			ps_confidence: scanFile.confidence,
-			ps_provider: scanFile.provider,
-			ps_model: scanFile.model,
-			// Clamped on read too: only the app's writer clamps them, and a hand-made
-			// scan with a 1 MB title would become a 1 MB heading.
-			ps_title: clampLength(scanTitle(scanFile, time12), MAX_TITLE_CHARS),
-			ps_summary: clampLength(scanFile.summary ?? '', MAX_SUMMARY_CHARS),
-			ps_image_file: imagePath,
-			ps_markdown: scanFile.markdown,
-			// '***' (not '---') as the divider: it renders as the same horizontal rule but
-			// is never parsed as a setext heading underline or YAML frontmatter fence, so it
-			// stays safe wherever the user places {{ps_separator}} in their template.
-			ps_separator: isAppend || hasBody(start) ? '***' : '',
-		};
-
-		let rendered = renderTemplate(config.templateString, context);
-
-		if (imagePath === '') {
-			// No image was saved (saving off, or none attached), so {{ps_image_file}}
-			// expanded to '' and the embed line is a broken `![[]]`. Drop that whole line
-			// (with any callout/list marker) rather than shipping an empty embed.
-			// A sized or aliased embed (`![[|300]]`) is just as empty, nested quotes,
-			// numbered lists and task boxes go with it, and one placed inline goes on
-			// its own.
-			rendered = rendered
-				.replace(/^[ \t]*(?:>[ \t]*)*(?:(?:[-*+]|\d+[.)])[ \t]*(?:\[.\][ \t]*)?)?!\[\[(?:\|[^\]\n]*)?\]\][ \t]*(?:\r?\n|$)/gm, '')
-				.replace(/[ \t]*!\[\[(?:\|[^\]\n]*)?\]\]/g, '');
-
-			// A template that only places the photo would import nothing for this scan
-			// and still mark it imported, so keep its text instead.
-			const textSentinel = '\u0000papersync-text\u0000';
-			const placesText = renderTemplate(config.templateString, { ...context, ps_markdown: textSentinel }).includes(textSentinel);
-			if (!placesText && scanFile.markdown.trim() !== '') {
-				rendered = `${rendered.trimEnd()}${rendered.trim() === '' ? '' : '\n\n'}${neutralizeMarkdown(scanFile.markdown)}\n`;
-			}
-		}
+		const context = this.contextFor(scanFile, dailyConfig, imagePath, isAppend || hasBody(start));
+		let rendered = imagePath === ''
+			? this.textOnly(config.templateString, context).lines.join('\n')
+			: renderTemplate(config.templateString, context);
 
 		rendered = `${rendered.trimEnd()}\n`;
 		// What the note holds when this scan is all of it (a new or empty note).
@@ -201,7 +144,7 @@ export class NoteCreator {
 			// about to change.
 			let alreadyImported = false;
 			await this.vault.process(existingFile, (existingContent) => {
-				if (frontmatterLists(existingContent, scanId) || hasLegacyMarker(existingContent, scanId)) {
+				if (frontmatterLists(existingContent, SCANS_PROPERTY, scanId) || hasLegacyMarker(existingContent, scanId)) {
 					alreadyImported = true;
 					return existingContent;
 				}
@@ -221,7 +164,7 @@ export class NoteCreator {
 			logger.info(`Created new note ${notePath} for scan ${scanId}`);
 		}
 
-		await this.listScan(target, scanId);
+		await this.listScan(target, scanId, config.downloadImages && imageData === null);
 
 		return { path: notePath, added: true };
 	}
@@ -235,17 +178,95 @@ export class NoteCreator {
 		return text;
 	}
 
-	// Adds the id to the note's papersync-scans list: every other property is kept,
-	// the frontmatter is created when absent, and an id is never listed twice. A
-	// failure (e.g. unparseable YAML) must not fail the import: the block is already
-	// written, and throwing would make the retry append it again.
-	private async listScan(file: TFile, scanId: string): Promise<void> {
+	/**
+	 * Adds a photo that arrived after its text was imported. It goes where the template
+	 * has it, next to that text and nowhere else. When the text was changed or moved so
+	 * that its place is not certain, the note's text is left alone and the photo is only
+	 * saved ('changed'). Either way the note no longer lists it as missing.
+	 */
+	async addPhoto(file: TFile, scanFile: ScanFile, imageData: ArrayBuffer, scanId: string): Promise<AddedPhoto> {
+		const config = { ...this.config };
+		// The cache may be behind: another computer added it, or the user took the
+		// property out.
+		if (!frontmatterLists(await this.vault.read(file), MISSING_PHOTOS_PROPERTY, scanId)) {
+			return { outcome: 'settled', imageName: '' };
+		}
+		const folder = await this.resolveAttachmentsFolder(config.attachmentsFolder, scanId, file.path);
+		const imagePath = await saveImageToVault(this.vault, imageData, folder, scanId);
+		const imageName = imagePath.slice(imagePath.lastIndexOf('/') + 1);
+
+		// The divider depends on what was above the scan when it was imported, which
+		// nobody remembers: try both.
+		const entries = [true, false].map((below) =>
+			this.textOnly(config.templateString, this.contextFor(scanFile, getDailyNotesConfig(this.app), '', below)));
+		let outcome: AddedPhoto['outcome'] = 'changed';
+		await this.vault.process(file, (content) => {
+			// In the note already: a run that was cut short, or the user's own doing.
+			const placed = content.includes(imageName)
+				? content
+				: entries.map((entry) => placePhoto(content, entry, imagePath)).find((text) => text !== null);
+			outcome = placed === undefined ? 'changed' : 'added';
+			return placed ?? content;
+		});
+		await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+			removeFromProperty(frontmatter, MISSING_PHOTOS_PROPERTY, scanId);
+		});
+		logger.info(`Photo of scan ${scanId}: ${outcome} (${file.path})`);
+		return { outcome, imageName };
+	}
+
+	private contextFor(scanFile: ScanFile, daily: DailyNotesConfig, imagePath: string, belowText: boolean): TemplateContext {
+		const createdDate = new Date(scanFile.createdAt);
+		const h24 = createdDate.getHours();
+		const minutes = String(createdDate.getMinutes()).padStart(2, '0');
+		const time12 = `${h24 % 12 || 12}:${minutes} ${h24 < 12 ? 'AM' : 'PM'}`;
+		return {
+			ps_scan_date: scanFile.createdAt,
+			// Keeps the Daily notes format (YYYY-MM-DD with Daily notes off),
+			// moment-formatted like Obsidian's own daily-note names.
+			ps_scan_date_short: momentOf(createdDate).format(daily.format),
+			ps_scan_time: time12,
+			ps_scan_time_24h: `${String(h24).padStart(2, '0')}:${minutes}`,
+			ps_confidence: scanFile.confidence,
+			ps_provider: scanFile.provider,
+			ps_model: scanFile.model,
+			// Clamped on read too: only the app's writer clamps them, and a hand-made
+			// scan with a 1 MB title would become a 1 MB heading.
+			ps_title: clampLength(scanTitle(scanFile, time12), MAX_TITLE_CHARS),
+			ps_summary: clampLength(scanFile.summary ?? '', MAX_SUMMARY_CHARS),
+			ps_image_file: imagePath,
+			ps_markdown: scanFile.markdown,
+			// '***' (not '---') as the divider: it renders as the same horizontal rule but
+			// is never parsed as a setext heading underline or YAML frontmatter fence, so it
+			// stays safe wherever the user places {{ps_separator}} in their template.
+			ps_separator: belowText ? '***' : '',
+		};
+	}
+
+	// The scan as it reads without a photo (saving off, or none there).
+	private textOnly(template: string, context: TemplateContext): TextOnlyEntry {
+		const entry = renderWithoutPhoto(template, context);
+		// A template that only places the photo would import nothing for this scan
+		// and still mark it imported, so keep its text instead.
+		const textSentinel = '\u0000papersync-text\u0000';
+		const placesText = renderTemplate(template, { ...context, ps_markdown: textSentinel }).includes(textSentinel);
+		if (!placesText && context.ps_markdown.trim() !== '') {
+			if (entry.lines.length > 0) {entry.lines.push('');}
+			entry.lines.push(...neutralizeMarkdown(context.ps_markdown).split('\n'));
+		}
+		return entry;
+	}
+
+	// Lists the scan in the note's properties, and its photo as missing when only the
+	// text is in. Every other property is kept, the properties are created when absent,
+	// and an id is never listed twice. A failure (e.g. unparseable YAML) must not fail
+	// the import: the block is already written, and throwing would make the retry append
+	// it again.
+	private async listScan(file: TFile, scanId: string, photoMissing: boolean): Promise<void> {
 		try {
 			await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
-				const current = [frontmatter[SCANS_PROPERTY]].flat().filter((id) => id != null);
-				if (!current.map(String).includes(scanId)) {
-					frontmatter[SCANS_PROPERTY] = [...current, scanId];
-				}
+				addToProperty(frontmatter, SCANS_PROPERTY, scanId);
+				if (photoMissing) {addToProperty(frontmatter, MISSING_PHOTOS_PROPERTY, scanId);}
 			});
 		} catch (err) {
 			logger.warn(`Could not record scan ${scanId} in ${file.path} frontmatter: ${String(err)}`);

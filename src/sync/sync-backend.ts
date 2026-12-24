@@ -25,6 +25,8 @@ export interface SyncBackend {
 	fetchScan(ref: ScanReference): Promise<ScanFile>;
 	/** null means the companion is absent, not inaccessible or offloaded. */
 	fetchImage(ref: ScanReference): Promise<ArrayBuffer | null>;
+	/** The scans with these ids that still exist, whatever their state, with their photo if it is there. */
+	findScans?(ids: string[]): Promise<ScanReference[]>;
 	markSynced(ref: ScanReference, scanData?: ScanFile): Promise<void>;
 	start(): void;
 	stop(): void;
@@ -39,10 +41,10 @@ export interface SyncBackend {
 	// watcher sees its folder deleted) report it here, so the failure reaches the
 	// sync state instead of only a log line.
 	setOnUnavailable?(callback: (error: SyncError) => void): void;
-	// Backends that rediscover on a timer of their own (Drive polls) report how
-	// each background discovery ended, so a failing poll reaches the sync state
-	// instead of only a log line, and the next good one clears it. A poll that
-	// found scans is reported through setOnScanDiscovered instead of succeeded.
+	// How each background discovery ended, so a failing Drive poll reaches the sync
+	// state instead of only a log line, and the next good one clears it. A discovery
+	// that found scans is reported through setOnScanDiscovered instead of succeeded.
+	// A folder reports no failures here: it has setOnUnavailable.
 	setOnPollResult?(callbacks: { failed: (err: unknown) => void; succeeded: () => void }): void;
 	// Every discovery says whether the place it looked in holds any scan (null = it
 	// does, or it has before).

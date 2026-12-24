@@ -11,6 +11,7 @@ import { logger } from '@/utils/logger';
 import { STRINGS } from '@/utils/strings';
 import { showScansAdded } from '@/ui/added-notice';
 
+import { LatePhotos } from '@/sync/late-photos';
 import { CompanionGrace, COMPANION_GRACE_MS } from '@/sync/companion-grace';
 import type { GraceOverrideSupplier } from '@/sync/companion-grace';
 
@@ -32,6 +33,7 @@ export const POLL_FAILURES_SHOWN = 3;
 export class SyncEngine {
 	private backend: SyncBackend;
 	private noteCreator: NoteCreator;
+	private latePhotos: LatePhotos;
 	private errorHandler: ErrorHandler;
 	readonly state: SyncState;
 	// Scans whose last failure was a download or network wait, shown as
@@ -84,13 +86,14 @@ export class SyncEngine {
 		this.companionGrace = new CompanionGrace(() => this.forceSyncNow({ quiet: true }), graceOverride);
 		this.backend = backend;
 		this.noteCreator = new NoteCreator(app, app.vault, noteConfig);
+		this.latePhotos = new LatePhotos(app, backend, this.noteCreator, () => this.active);
 		this.errorHandler = errorHandler;
 		this.state = state;
 
 		backend.setOnScanDiscovered?.((refs) => {
 			this.sourceUnavailable = false;
 			this.pollFailures = 0;
-			return this.processBatch(refs);
+			return this.processBatch(refs).then(() => { void this.latePhotos.run(false); });
 		});
 		backend.setOnPollResult?.({
 			failed: (err) => this.handlePollFailure(err),
@@ -128,6 +131,7 @@ export class SyncEngine {
 		this.active = false;
 		this.rerunRequested = false;
 		this.clearRetryTimer();
+		this.latePhotos.stop();
 		this.companionGrace.pause();
 		window.removeEventListener('online', this.handleOnline);
 		window.removeEventListener('offline', this.handleOffline);
@@ -157,14 +161,16 @@ export class SyncEngine {
 			this.companionGrace.retain(refs.map((ref) => ref.id));
 			this.sourceUnavailable = false;
 			this.pollFailures = 0;
+			// Before the answer to Sync now: with a photo added, "nothing new" is wrong.
+			const answer = !await this.latePhotos.run(!quiet) && !quiet;
 			if (refs.length > 0) {
-				await this.processBatch(refs, !quiet);
+				await this.processBatch(refs, answer);
 			} else {
 				this.retryLater.clear();
 				this.pendingNetwork.clear();
 				this.permanentFailures.clear();
 				this.state.recordSyncCompleted(0);
-				if (!quiet) {
+				if (answer) {
 					new Notice(this.nothingNewNotice());
 				}
 			}
@@ -299,7 +305,10 @@ export class SyncEngine {
 								return 'waiting-image';
 							}
 							const note = await this.noteCreator.createOrAppend(scanFile, imageData, ref.id);
-							if (note.added) {addedTo.push(note.path);}
+							if (note.added) {
+								addedTo.push(note.path);
+								if (downloadImages && imageData === null) {this.latePhotos.importedWithoutPhoto(ref.id);}
+							}
 							written = scanFile;
 							await this.backend.markSynced(ref, scanFile);
 							this.pendingNetwork.delete(ref.id);
@@ -448,6 +457,7 @@ export class SyncEngine {
 			this.pendingNetwork.clear();
 			this.state.recordSyncCompleted(this.companionGrace.pendingCount);
 		}
+		void this.latePhotos.run(false);
 	}
 
 	private afterBatch(): void {

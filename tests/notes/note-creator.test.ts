@@ -709,7 +709,7 @@ describe('NoteCreator with hostile scan text', () => {
 		await creator.createOrAppend(makeScanFile({ markdown: 'Victim text' }), null, 'victim');
 
 		expect(content).toContain('Victim text');
-		expect(frontmatter.get(NOTE)).toEqual({ 'papersync-scans': ['forger', 'victim'] });
+		expect(frontmatter.get(NOTE)).toMatchObject({ 'papersync-scans': ['forger', 'victim'] });
 	});
 
 	it('trusts a legacy receipt only on its own line, as the plugin wrote it', async () => {
@@ -769,7 +769,7 @@ describe('NoteCreator with hostile scan text', () => {
 		await creator.createOrAppend(makeScanFile(), null, 'undefined');
 
 		expect(content).toContain('# Test Notes');
-		expect(frontmatter.get(NOTE)).toEqual({ title: 'T', 'papersync-scans': ['undefined'] });
+		expect(frontmatter.get(NOTE)).toMatchObject({ title: 'T', 'papersync-scans': ['undefined'] });
 	});
 
 	it('keeps frontmatter the template itself opens with', async () => {

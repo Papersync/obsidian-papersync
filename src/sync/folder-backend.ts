@@ -1,4 +1,4 @@
-import { imageFileNameFor } from '@papersync/scan-format';
+import { IMAGE_EXTENSIONS, imageFileNameFor } from '@papersync/scan-format';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { EmptySource, SyncBackend, ScanReference } from '@/sync/sync-backend';
@@ -119,6 +119,7 @@ export class FolderBackend implements SyncBackend {
 	// False once stopped: a pass still reading then must not hand its scans over.
 	private running = false;
 	private onUnavailable: ((error: SyncError) => void) | null = null;
+	private onPollResult: { succeeded: () => void } | null = null;
 	private onSourceEmpty: ((empty: EmptySource | null) => void) | null = null;
 
 	// checkIntervalMs is injectable so tests can exercise the monitor without a 5 s wait.
@@ -132,6 +133,10 @@ export class FolderBackend implements SyncBackend {
 
 	setOnUnavailable(callback: (error: SyncError) => void): void {
 		this.onUnavailable = callback;
+	}
+
+	setOnPollResult(callbacks: { succeeded: () => void }): void {
+		this.onPollResult = callbacks;
 	}
 
 	setOnSourceEmpty(callback: (empty: EmptySource | null) => void): void {
@@ -163,7 +168,8 @@ export class FolderBackend implements SyncBackend {
 	private startWatch(): void {
 		try {
 			this.watcher = fs.watch(this.folderPath, { recursive: false }, (eventType, filename) => {
-				if (filename && filename.endsWith('.json')) {
+				// A photo too: it may be the one a scan is waiting for.
+				if (filename && ['.json', ...IMAGE_EXTENSIONS].some((extension) => filename.endsWith(extension))) {
 					this.debouncedDiscovery();
 					return;
 				}
@@ -261,6 +267,8 @@ export class FolderBackend implements SyncBackend {
 			if (refs.length > 0 || this.recovering) {
 				this.recovering = false;
 				await this.onScanDiscovered?.(refs);
+			} else {
+				this.onPollResult?.succeeded();
 			}
 		} catch (err) {
 			logger.warn(`Folder discovery failed: ${errorMessage(err)}`);
@@ -272,10 +280,21 @@ export class FolderBackend implements SyncBackend {
 		}
 	}
 
-	async discoverUnsynced(): Promise<ScanReference[]> {
-		let entries: string[];
+	async findScans(ids: string[]): Promise<ScanReference[]> {
+		const names = new Set((await this.listFolder()).map(materializedName));
+		return ids.filter((id) => names.has(`${id}.json`)).map((id) => {
+			const photo = imageFileNameFor({ imageFileName: '' }, { jsonFileName: `${id}.json`, availableFileNames: [...names] });
+			return {
+				id,
+				jsonPath: path.join(this.folderPath, `${id}.json`),
+				imagePath: photo ? path.join(this.folderPath, photo) : '',
+			};
+		});
+	}
+
+	private async listFolder(): Promise<string[]> {
 		try {
-			entries = await fs.promises.readdir(this.folderPath);
+			return await fs.promises.readdir(this.folderPath);
 		} catch (err) {
 			if (isENOENT(err)) {
 				// Whoever asked (Sync now, or a background pass) reports the error. The
@@ -287,6 +306,10 @@ export class FolderBackend implements SyncBackend {
 			}
 			throw folderAccessError(err, this.folderPath);
 		}
+	}
+
+	async discoverUnsynced(): Promise<ScanReference[]> {
+		const entries = await this.listFolder();
 		const presentSet = new Set(entries);
 		// Evicted iCloud files are listed only as `.name.icloud` placeholders;
 		// fold them back to their real names so offloaded scans stay discoverable.

@@ -650,4 +650,32 @@ describe('Drive poll Retry-After', () => {
 		await poll();
 		expect(mockedRequestUrl).toHaveBeenCalledTimes(3);
 	});
+
+	describe('findScans', () => {
+		beforeEach(() => mockedRequestUrl.mockReset());
+
+		it('asks for the scans and their photos by name, in batches, whatever the cursor', async () => {
+			mockedRequestUrl.mockImplementation(((params: { url: string }) => {
+				const q = decodeURIComponent(new URL(params.url).searchParams.get('q')!);
+				if (q.includes('mimeType')) { return Promise.resolve({ status: 200, json: { files: [{ id: 'folder' }] } }); }
+				const files = q.includes("name = 'it\\'s 1.json'") ? [{ id: 'j1', name: "it's 1.json" }, { id: 'p1', name: "it's 1.png", size: '5' }] : [{ id: 'j2', name: 'scan-24.json' }];
+				return Promise.resolve({ status: 200, json: { files } });
+			}) as never);
+			const ids = ["it's 1", ...Array.from({ length: 24 }, (_, i) => `scan-${i + 1}`)];
+
+			const refs = await new DriveBackend(makeOAuthManager(), 30, '2026-12-01T00:00:00.000Z').findScans(ids);
+
+			expect(refs).toMatchObject([
+				{ id: "it's 1", jsonPath: 'j1', imagePath: 'p1', imageBytes: 5 },
+				{ id: 'scan-24', jsonPath: 'j2', imagePath: '' },
+			]);
+			expect(mockedRequestUrl).toHaveBeenCalledTimes(3);
+			expect(mockedRequestUrl.mock.calls.every(([p]) => !decodeURIComponent((p as { url: string }).url).includes('createdTime >'))).toBe(true);
+		});
+
+		it('finds nothing in an account without the folder', async () => {
+			mockedRequestUrl.mockResolvedValue({ status: 200, json: { files: [] } } as never);
+			await expect(new DriveBackend(makeOAuthManager(), 30).findScans(['a'])).resolves.toEqual([]);
+		});
+	});
 });

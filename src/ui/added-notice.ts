@@ -19,7 +19,7 @@ async function openNote(app: App, path: string, event: MouseEvent): Promise<void
 	await app.workspace.getLeaf(Keymap.isModEvent(event)).openFile(file);
 }
 
-function show(app: App, text: string, linkText: string, path: string): void {
+function show(app: App, text: string, linkText: string, path: string, duration = ADDED_NOTICE_MS): void {
 	new Notice(createFragment((content) => {
 		content.append(text);
 		const link = createEl('a', { text: linkText, href: '#' });
@@ -28,7 +28,22 @@ function show(app: App, text: string, linkText: string, path: string): void {
 			void openNote(app, path, event);
 		});
 		content.append(link);
-	}), ADDED_NOTICE_MS);
+	}), duration);
+}
+
+function showAdded(
+	app: App,
+	notes: string[],
+	toNote: (count: number) => string,
+	toNotes: (count: number, notes: number) => string
+): void {
+	const last = notes[notes.length - 1]!;
+	const noteCount = new Set(notes).size;
+	if (noteCount === 1) {
+		show(app, toNote(notes.length), noteName(last), last);
+	} else {
+		show(app, toNotes(notes.length, noteCount), STRINGS.NOTICE_OPEN_LAST_NOTE, last);
+	}
 }
 
 /**
@@ -37,11 +52,15 @@ function show(app: App, text: string, linkText: string, path: string): void {
  * left the user looking for it. `notes` holds one note path per scan, oldest first.
  */
 export function showScansAdded(app: App, notes: string[]): void {
-	const last = notes[notes.length - 1]!;
-	const noteCount = new Set(notes).size;
-	if (noteCount === 1) {
-		show(app, STRINGS.NOTICE_ADDED_TO_NOTE(notes.length), noteName(last), last);
-	} else {
-		show(app, STRINGS.NOTICE_ADDED_TO_NOTES(notes.length, noteCount), STRINGS.NOTICE_OPEN_LAST_NOTE, last);
-	}
+	showAdded(app, notes, STRINGS.NOTICE_ADDED_TO_NOTE, STRINGS.NOTICE_ADDED_TO_NOTES);
+}
+
+/** The same for photos that were added to scans already in their notes. */
+export function showPhotosAdded(app: App, notes: string[]): void {
+	showAdded(app, notes, STRINGS.NOTICE_PHOTO_ADDED_TO_NOTE, STRINGS.NOTICE_PHOTOS_ADDED_TO_NOTES);
+}
+
+/** A photo whose place in the note is no longer certain. Stays until it is clicked. */
+export function showPhotoNotPlaced(app: App, path: string, imageName: string): void {
+	show(app, STRINGS.NOTICE_PHOTO_NOT_PLACED(imageName), noteName(path), path, 0);
 }
