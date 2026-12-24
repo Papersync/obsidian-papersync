@@ -93,7 +93,7 @@ export interface PluginSettings {
 	// at an in-repo fake server (test/e2e/fake-google.ts).
 	endpointOverrides?: Partial<GoogleEndpoints>;
 	// Undocumented test seam, same rules as endpointOverrides (absent by default,
-	// no UI, stripped on load): a shorter missing-photo grace in ms so E2E specs
+	// no UI, stripped on load): a photo is late after this many ms, so E2E specs
 	// need not wait the production window out. Only ever shortens it.
 	companionGraceOverrideMs?: number;
 }
@@ -204,12 +204,19 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 	private shownLoss: string | null = null;
 	private previewComponent: Component | null = null;
 	private previewDebounce: number | null = null;
-	// The row for scans that did not import.
+	// The rows for scans that are not in a note: failed ones, and those whose photo is late.
 	private readonly openScans: OpenScansRow[] = [
 		{
 			count: () => this.plugin.syncState.snapshot.stuck.length,
 			title: STRINGS.SETTINGS_STUCK_TITLE,
 			lines: () => STRINGS.SETTINGS_STUCK_LINES(this.plugin.syncState.snapshot.stuck),
+			ui: null,
+			shown: null,
+		},
+		{
+			count: () => this.plugin.syncState.snapshot.latePhotos.length,
+			title: STRINGS.SETTINGS_PHOTO_TITLE,
+			lines: () => STRINGS.SETTINGS_PHOTO_LINES(this.plugin.syncState.snapshot.latePhotos),
 			ui: null,
 			shown: null,
 		},
@@ -989,10 +996,12 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 			},
 		});
 
-		const [stuck] = this.openScans as [OpenScansRow];
+		const [stuck, latePhotos] = this.openScans as [OpenScansRow, OpenScansRow];
 		defs.push(
 			this.openScansDefinition(stuck, 'Scans that could not be imported', ['failed', 'stuck', 'error', 'retry', 'damaged'],
 				'Retry', () => this.plugin.syncEngine?.retryStuck()),
+			this.openScansDefinition(latePhotos, 'Scans waiting for their photo', ['photo', 'missing', 'waiting', 'late'],
+				STRINGS.SETTINGS_PHOTO_BUTTON, () => this.plugin.syncEngine?.addWithoutPhoto()),
 		);
 
 		// Where scans go: the core daily note, or a custom folder and file. Render
@@ -1132,7 +1141,7 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 		// Everything below only means anything once a backend is chosen.
 		defs.push({
 			name: 'Save scan images',
-			desc: 'Download the original scan image into your vault. If off, remove {{ps_image_file}} from your template.',
+			desc: 'Save the photo of each scan into your vault. A scan is added once its photo has arrived. If off, only the text is added: remove {{ps_image_file}} from your template.',
 			visible: () => this.isConnected(),
 			control: { type: 'toggle', key: 'downloadImages' },
 		});

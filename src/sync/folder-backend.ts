@@ -1,4 +1,4 @@
-import { imageFileNameFor } from '@papersync/scan-format';
+import { IMAGE_EXTENSIONS, imageFileNameFor } from '@papersync/scan-format';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { EmptySource, ScanListing, SyncBackend, ScanReference } from '@/sync/sync-backend';
@@ -14,6 +14,17 @@ import { errorMessage } from '@/utils/error-message';
 import { isExistingDirectory } from '@/utils/fs';
 
 const DEBOUNCE_MS = 500;
+// A photo that changed more recently than this may still be growing.
+const PHOTO_QUIET_MS = 400;
+// A copy can pause for longer. While a photo is this new, its end has to be there too.
+const PHOTO_NEW_MS = 2 * 60_000;
+const PHOTO_ENDS = [{ start: [0xff, 0xd8], end: [0xff, 0xd9] }, { start: [0x89, 0x50, 0x4e, 0x47], end: [0x49, 0x45, 0x4e, 0x44] }];
+
+// Some programs write a little behind the end of a photo.
+function endIsMissing(photo: Buffer): boolean {
+	const kind = PHOTO_ENDS.find(({ start }) => photo.subarray(0, start.length).equals(Buffer.from(start)));
+	return kind !== undefined && !photo.subarray(-1024).includes(Buffer.from(kind.end));
+}
 // How often a running folder backend checks that its folder is still there, and
 // whether a missing one (deleted, renamed, drive unplugged) has come back.
 export const FOLDER_CHECK_MS = 5000;
@@ -173,7 +184,8 @@ export class FolderBackend implements SyncBackend {
 	private startWatch(): void {
 		try {
 			this.watcher = fs.watch(this.folderPath, { recursive: false }, (eventType, filename) => {
-				if (filename && filename.endsWith('.json')) {
+				// A photo too: it may be the one a scan is waiting for.
+				if (filename && ['.json', ...IMAGE_EXTENSIONS].some((extension) => filename.endsWith(extension))) {
 					this.debouncedDiscovery();
 					return;
 				}
@@ -471,7 +483,16 @@ export class FolderBackend implements SyncBackend {
 			return null;
 		}
 		try {
+			const stat = (): Promise<fs.Stats | null> => fs.promises.lstat(ref.imagePath).catch(() => null);
+			const before = await stat();
+			if (before && Math.abs(Date.now() - before.mtimeMs) < PHOTO_QUIET_MS) {
+				await new Promise((resolve) => window.setTimeout(resolve, PHOTO_QUIET_MS));
+			}
 			const buffer = await this.readScanFile(ref.imagePath, MAX_SCAN_IMAGE_BYTES);
+			const after = await stat();
+			// Someone is still writing it, so this is not all of it.
+			if (after?.size !== buffer.byteLength || (before && before.mtimeMs !== after.mtimeMs)) {return null;}
+			if (Math.abs(Date.now() - after.mtimeMs) < PHOTO_NEW_MS && endIsMissing(buffer)) {return null;}
 			return buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
 		} catch (err) {
 			if (isSyncError(err) && err.type === 'scan_missing') {

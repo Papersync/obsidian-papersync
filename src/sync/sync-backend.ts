@@ -35,7 +35,7 @@ export type ScanListing = ScanReference[] & {
 export interface SyncBackend {
 	discoverUnsynced(): Promise<ScanListing>;
 	fetchScan(ref: ScanReference): Promise<ScanFile>;
-	/** null means the companion is absent, not inaccessible or offloaded. */
+	/** null means the companion is absent or not complete yet, not inaccessible or offloaded. */
 	fetchImage(ref: ScanReference): Promise<ArrayBuffer | null>;
 	markSynced(ref: ScanReference, scanData?: ScanFile): Promise<void>;
 	start(): void;
@@ -61,10 +61,10 @@ export interface SyncBackend {
 	// Every discovery says whether the place it looked in holds any scan (null = it
 	// does, or it has before).
 	setOnSourceEmpty?(callback: (empty: EmptySource | null) => void): void;
-	// How long a JSON whose companion photo is missing waits for it, measured from
-	// the ref's createdTime when valid (else first sight). Backends without one use
-	// the first-sight folder grace (COMPANION_GRACE_MS).
-	readonly companionGraceMs?: number;
+	// After how long a photo that has not arrived is late, measured from the ref's
+	// createdTime when valid (else first sight). Backends without one use the
+	// first-sight folder window (PHOTO_WINDOW_MS).
+	readonly photoWindowMs?: number;
 	// Backends that rediscover on a timer of their own (Drive polls) retry failed
 	// scans anyway; the engine schedules its own retries only for the others.
 	readonly polls?: boolean;

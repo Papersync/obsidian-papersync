@@ -154,7 +154,7 @@ describe('Real iCloud Drive folder backend', function () {
 		expect(status.lastError).toBe(STRINGS.NOTICE_FOLDER_MISSING);
 	});
 
-	it('skips a scan whose companion image has not arrived yet', async function () {
+	it('writes nothing for a scan whose photo has not arrived yet', async function () {
 		const stamp = isoStamp();
 		const id = `partial-${stamp}`;
 		const marker = `PARTIAL_${stamp}`;

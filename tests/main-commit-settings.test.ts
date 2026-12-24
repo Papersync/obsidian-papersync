@@ -21,6 +21,22 @@ describe('PaperSyncPlugin.commitSettings', () => {
 		expect(plugin.engineConfig.customFolder).toBe('Journal');
 	});
 
+	it('looks for waiting scans at once when photos are turned off, and only then', async () => {
+		const plugin = makePlugin();
+		await plugin.loadSettings();
+		const forceSyncNow = jest.fn().mockResolvedValue(undefined);
+		plugin.syncEngine = { forceSyncNow } as never;
+		plugin.commitSettings();
+		plugin.settings.downloadImages = false;
+		plugin.commitSettings();
+		plugin.commitSettings();
+		expect(forceSyncNow.mock.calls).toEqual([[{ quiet: true }]]);
+		expect(plugin.engineConfig.downloadImages).toBe(false);
+		plugin.settings.downloadImages = true;
+		plugin.commitSettings();
+		expect(forceSyncNow).toHaveBeenCalledTimes(1);
+	});
+
 	it('keeps edits from the engine until they are committed', async () => {
 		const plugin = makePlugin();
 		await plugin.loadSettings();

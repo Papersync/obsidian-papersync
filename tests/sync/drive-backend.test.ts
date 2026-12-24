@@ -597,11 +597,22 @@ describe('DriveBackend', () => {
 	});
 });
 
-it('waits 5 minutes from createdTime for a missing companion photo', () => {
-	expect(new DriveBackend({} as unknown as OAuthManager, 30).companionGraceMs).toBe(300_000);
+it('calls a photo late 5 minutes after createdTime', () => {
+	expect(new DriveBackend({} as unknown as OAuthManager, 30).photoWindowMs).toBe(300_000);
 });
 
 describe('Drive companion absence classification', () => {
+	it('a photo that came down incomplete is tried again, not used', async () => {
+		mockedRequestUrl.mockReset();
+		const backend = new DriveBackend(makeOAuthManager(), 30);
+		const ref = { id: 'scan', jsonPath: 'json', imagePath: 'photo', imageBytes: 8 };
+		for (const response of [{ status: 200, arrayBuffer: new ArrayBuffer(5) }, { status: 200 }]) {
+			mockedRequestUrl.mockResolvedValueOnce(response as never);
+			await expect(backend.fetchImage(ref)).rejects.toMatchObject({ type: 'network_timeout', retriable: true });
+		}
+		mockedRequestUrl.mockResolvedValueOnce({ status: 200, arrayBuffer: new ArrayBuffer(8) } as never);
+		await expect(backend.fetchImage(ref)).resolves.toHaveProperty('byteLength', 8);
+	});
 
 	it('returns null for a missing companion but preserves permission failures', async () => {
 		mockedRequestUrl.mockReset();
