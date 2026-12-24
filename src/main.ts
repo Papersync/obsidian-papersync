@@ -188,7 +188,8 @@ export default class PaperSyncPlugin extends Plugin {
 	// from the next scan on. Anything still being typed here stays uncommitted.
 	private applyShared(changed: Partial<SharedSettings>): void {
 		if (this.store.templateConflict && !this.conflictAnnounced) {
-			new Notice(STRINGS.NOTICE_TEMPLATE_CONFLICT, 0);
+			// Not for good: it would cover the choice itself. The row in Settings stays.
+			new Notice(STRINGS.NOTICE_TEMPLATE_CONFLICT, 10_000);
 			this.settingsTab?.showTemplateConflict();
 		}
 		this.conflictAnnounced = this.store.templateConflict;

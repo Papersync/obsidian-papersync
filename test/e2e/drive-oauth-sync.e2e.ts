@@ -808,7 +808,7 @@ describe('Drive OAuth + sync against fake Google', function () {
 		await setSettings({ lastSyncTimestamp: '' });
 		await reloadPlugin();
 		await triggerSyncNow();
-		await browser.waitUntil(async () => (await noticesContaining('No Papersync folder in this account yet')) === 1, {
+		await browser.waitUntil(async () => (await noticesContaining('no Papersync folder in this account yet')) === 1, {
 			timeout: 15000, interval: 250, timeoutMsg: 'Sync now never said that this account has no Papersync folder',
 		});
 

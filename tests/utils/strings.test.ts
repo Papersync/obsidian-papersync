@@ -57,7 +57,8 @@ describe('STRINGS template functions', () => {
 	});
 
 	it('says the same about an empty source in Settings and after Sync now', () => {
-		expect(STRINGS.NOTICE_SOURCE_EMPTY('folder_no_scans')).toBe(`Papersync: ${STRINGS.SETTINGS_SOURCE_EMPTY('folder_no_scans')}`);
+		expect(STRINGS.NOTICE_SOURCE_EMPTY('folder_no_scans')).toBe('Papersync: no scans in this folder yet. Check that the app saves to this same folder.');
+		expect(STRINGS.SETTINGS_SOURCE_EMPTY('folder_no_scans')).toBe('No scans in this folder yet. Check that the app saves to this same folder.');
 	});
 
 	it('names the folder a second computer cannot find', () => {

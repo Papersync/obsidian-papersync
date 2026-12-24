@@ -48,7 +48,7 @@ export const STRINGS = {
 	NOTICE_SETTINGS_KEPT: (path: string) => `Papersync's settings file could not be read, so it was replaced. The old one is kept as ${path}`,
 	NOTICE_NOTHING_NEW: 'Papersync: all synced, nothing new',
 	NOTICE_DAILY_TEMPLATE: (template: string) => `Papersync couldn't read your daily note template "${template}", so the new note starts without it. The scan is in the note.`,
-	NOTICE_SOURCE_EMPTY: (empty: EmptySource) => `Papersync: ${SOURCE_EMPTY[empty]}`,
+	NOTICE_SOURCE_EMPTY: (empty: EmptySource) => `Papersync: ${SOURCE_EMPTY[empty].replace(/^N/, 'n')}`,
 	NOTICE_NOTHING_NEW_SKIPPED: (count: number) => `Papersync: nothing new. ${count} scan ${count === 1 ? "file can't" : "files can't"} be imported. See the Papersync settings`,
 	NOTICE_WAITING_FOR_DOWNLOAD: (count: number) => `Papersync: ${count} ${count === 1 ? 'scan' : 'scans'} waiting for download`,
 	NOTICE_DOWNLOADING_OFFLOADED: 'Downloading offloaded files...',

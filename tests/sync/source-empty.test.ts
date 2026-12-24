@@ -44,7 +44,7 @@ describe('Google Drive', () => {
 
 		expect(state.emptySource).toBe('drive_no_folder');
 		expect(notices).toEqual([STRINGS.NOTICE_SOURCE_EMPTY('drive_no_folder')]);
-		expect(notices[0]).toContain('No Papersync folder in this account yet');
+		expect(notices[0]).toContain('no Papersync folder in this account yet');
 	});
 
 	it('says the folder holds no scans when it was never synced from', async () => {
