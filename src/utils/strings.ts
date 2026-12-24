@@ -15,6 +15,7 @@ const STUCK_REASONS: Record<StuckReason, string> = {
 	vault_write_failed: "the note couldn't be written",
 	drive_error: 'Google Drive returned an error',
 	permission_denied: 'Google Drive refused access to the file',
+	note_busy: 'waiting until Templater has finished the note, it is tried again by itself',
 };
 // Enough to act on; a folder full of broken files must not fill the settings.
 const MAX_STUCK_SHOWN = 5;
@@ -25,6 +26,7 @@ export const STRINGS = {
 	STATUS_SYNCED: 'Papersync: synced',
 	STATUS_PENDING: (count: number) => `Papersync: ${count} pending`,
 	STATUS_WAITING: (count: number) => `Papersync: ${count} waiting for download`,
+	STATUS_STUCK: (count: number) => `Papersync: ${count} ${count === 1 ? 'scan' : 'scans'} not imported`,
 	STATUS_ERROR: 'Papersync: error',
 	STATUS_OFFLINE: 'Papersync: offline',
 
@@ -42,6 +44,7 @@ export const STRINGS = {
 	NOTICE_PHOTOS_ADDED_TO_NOTES: (photos: number, notes: number) => `Papersync: added ${photos} photos that arrived late to ${notes} notes. `,
 	NOTICE_PHOTO_NOT_PLACED: (imageName: string) => `Papersync: the photo of a scan arrived late, and its text was changed or moved since. The note was left as it is. The photo is saved as ${imageName}, so you can add it yourself. Open `,
 	NOTICE_OPEN_LAST_NOTE: 'Open the last one',
+	NOTICE_NOTE_BUSY: 'Papersync: a scan waits until Templater has finished its note. It is added by itself then.',
 	NOTICE_NOTE_GONE: (name: string) => `Papersync: the note "${name}" was moved or deleted`,
 	NOTICE_TEMPLATE_CONFLICT: 'Papersync: your note template was changed on another computer while you edited it here. Choose which one to keep in the Papersync settings.',
 	NOTICE_SETTINGS_UNREADABLE: "Papersync can't read its settings file. The vault may still be syncing. Nothing is imported until the file can be read or you connect your scans again.",

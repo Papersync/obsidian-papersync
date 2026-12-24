@@ -231,7 +231,8 @@ describe('SyncEngine integration', () => {
 		expect(note!.match(/# Integration Test/g)).toHaveLength(1);
 		expect(note).not.toContain('%% papersync:');
 		expect(frontmatter.get(notePath)).toEqual({ 'papersync-scans': ['2026-04-12-143000'] });
-		expect(backend.markSynced).toHaveBeenCalledTimes(6);
+		// Three tries while it was imported, then one on every pass.
+		expect(backend.markSynced).toHaveBeenCalledTimes(4);
 		mockVault.create.mockReset().mockResolvedValue(Object.assign(new TFile(), { path: 'PaperSync/note.md' }));
 	});
 

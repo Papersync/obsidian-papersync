@@ -26,11 +26,11 @@ describe('Drive list parsing', () => {
 	it('treats a non-array files field as empty', async () => {
 		mockedRequestUrl
 			.mockResolvedValueOnce({ json: { files: 'nope' } } as never);
-		await expect(new DriveBackend(oauth, 30).discoverUnsynced()).resolves.toEqual([]);
+		await expect(new DriveBackend(oauth, 30).discoverUnsynced()).resolves.toHaveLength(0);
 		mockedRequestUrl
 			.mockResolvedValueOnce({ json: { files: [{ id: 'folder' }] } } as never)
 			.mockResolvedValueOnce({ json: null } as never);
-		await expect(new DriveBackend(oauth, 30).discoverUnsynced()).resolves.toEqual([]);
+		await expect(new DriveBackend(oauth, 30).discoverUnsynced()).resolves.toHaveLength(0);
 	});
 
 	it('turns a listing that is not JSON into a retriable network error', async () => {

@@ -11,6 +11,10 @@ const BACKOFF_MS = [1000, 3000] as const;
 // the scan stays unsynced and the next sync picks it up.
 const MAX_RETRY_AFTER_MS = 60_000;
 
+// These were already waited for, and another attempt right away would wait as long
+// again. The next pass tries them.
+const WAITED_ALREADY = new Set<SyncErrorType>(['icloud_offloaded', 'note_busy']);
+
 const USER_MESSAGES: Record<SyncErrorType, string> = {
 	network_timeout: 'Network timeout, retrying shortly',
 	rate_limit: 'Rate limited, backing off',
@@ -27,6 +31,7 @@ const USER_MESSAGES: Record<SyncErrorType, string> = {
 	scan_too_large: STRINGS.NOTICE_SCAN_TOO_LARGE,
 	drive_error: STRINGS.NOTICE_DRIVE_ERROR,
 	vault_write_failed: 'Failed to write note to vault',
+	note_busy: STRINGS.NOTICE_NOTE_BUSY,
 };
 
 // What the sync state records for a failed sync, which the error Notice and the
@@ -67,7 +72,7 @@ export class ErrorHandler {
 		} catch (err) {
 			const syncError = this.classify(err);
 
-			const waitable = (syncError.retryAfterMs ?? 0) <= MAX_RETRY_AFTER_MS;
+			const waitable = (syncError.retryAfterMs ?? 0) <= MAX_RETRY_AFTER_MS && !WAITED_ALREADY.has(syncError.type);
 			if (syncError.retriable && waitable && retryCount < MAX_RETRIES) {
 				this.retryCountMap.set(scanId, retryCount + 1);
 				const defaultDelay = BACKOFF_MS[Math.min(retryCount, BACKOFF_MS.length - 1)]!;

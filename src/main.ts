@@ -11,6 +11,7 @@ import { OAuthManager, isAuthSuperseded } from '@/auth/oauth-manager';
 import { readSecret, writeSecret } from '@/auth/secret-store';
 import { DriveBackend } from '@/sync/drive-backend';
 import { FolderBackend } from '@/sync/folder-backend';
+import type { SyncBackend } from '@/sync/sync-backend';
 import { SyncEngine } from '@/sync/sync-engine';
 import type { NoteCreatorConfig } from '@/notes/note-creator';
 import { SyncState } from '@/sync/sync-state';
@@ -30,9 +31,16 @@ declare const __DEV_MODE__: boolean;
 // Keys in Obsidian's storage for this vault on this computer.
 const CONNECTION_KEY = 'papersync-connection';
 const DRAFT_KEY = 'papersync-template-draft';
+const UNMARKED_KEY = 'papersync-unmarked';
 const WELCOMED_KEY = 'papersync-welcomed';
 
 const SAVE_RETRY_MS = 10_000;
+
+// "Synced" only when nothing is left out.
+function doneText({ stuck, pendingCount }: SyncStateSnapshot): string {
+	if (stuck.length > 0) {return STRINGS.STATUS_STUCK(stuck.length);}
+	return pendingCount > 0 ? STRINGS.STATUS_WAITING(pendingCount) : STRINGS.STATUS_SYNCED;
+}
 
 // A read-through view of the committed settings, so the engine always sees the
 // latest commit without being handed a new object.
@@ -451,14 +459,15 @@ export default class PaperSyncPlugin extends Plugin {
 	}
 
 	async startSync(): Promise<void> {
-		this.stopSync();
-		this.unsubscribeSyncState?.();
+		this.detachSync();
 
 		await this.resolveScanDestination();
 		if (this.unloaded) {
 			logger.info('Plugin unloaded while sync was starting; not starting it');
 			return;
 		}
+		// Another start may have finished meanwhile: only one engine ever runs.
+		this.detachSync();
 
 		logger.info(`startSync — backendType: ${this.settings.backendType}, setupComplete: ${String(this.settings.setupComplete)}, oauthAuthenticated: ${String(this.oauthManager?.isAuthenticated)}`);
 
@@ -482,11 +491,11 @@ export default class PaperSyncPlugin extends Plugin {
 			// the endpoint seam.
 			const backend = new DriveBackend(this.oauthManager, () => this.committed.drivePollInterval, this.settings.lastSyncTimestamp, () => this.settings.endpointOverrides);
 			this.driveBackend = backend;
-			this.startEngine(new SyncEngine(backend, this.app, this.engineConfig, this.errorHandler, this.syncState, this.graceOverride));
+			this.startEngine(this.newEngine(backend));
 			logger.info('Drive sync started');
 		} else if (this.settings.backendType === 'folder' && this.settings.folderPath) {
 			const backend = new FolderBackend(this.settings.folderPath);
-			this.startEngine(new SyncEngine(backend, this.app, this.engineConfig, this.errorHandler, this.syncState, this.graceOverride));
+			this.startEngine(this.newEngine(backend));
 			logger.info('Folder sync started');
 		} else {
 			logger.info('No backend configured or authenticated — sync not started');
@@ -499,6 +508,16 @@ export default class PaperSyncPlugin extends Plugin {
 
 	// Call-time read so a late E2E write still applies to a running engine.
 	private readonly graceOverride = (): unknown => this.settings.companionGraceOverrideMs;
+
+	private newEngine(backend: SyncBackend): SyncEngine {
+		return new SyncEngine(backend, this.app, this.engineConfig, this.errorHandler, this.syncState, this.graceOverride, {
+			load: () => {
+				const ids: unknown = this.app.loadLocalStorage(UNMARKED_KEY);
+				return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [];
+			},
+			save: (ids) => this.app.saveLocalStorage(UNMARKED_KEY, ids.length > 0 ? ids : null),
+		});
+	}
 
 	// A fresh engine runs on a fresh state that has not notified anyone yet. Left
 	// alone, the status bar keeps whatever the previous engine last said (typically
@@ -518,7 +537,7 @@ export default class PaperSyncPlugin extends Plugin {
 			switch (snap.status) {
 				case 'synced':
 				case 'idle':
-					this.statusBarEl.setText(snap.pendingCount > 0 ? STRINGS.STATUS_WAITING(snap.pendingCount) : STRINGS.STATUS_SYNCED);
+					this.statusBarEl.setText(doneText(snap));
 					break;
 				case 'syncing':
 					this.statusBarEl.setText(STRINGS.STATUS_PENDING(snap.pendingCount));

@@ -1,7 +1,7 @@
 import { requestUrl } from 'obsidian';
 import { IMAGE_EXTENSIONS } from '@papersync/scan-format';
 import type { RequestUrlParam, RequestUrlResponse } from 'obsidian';
-import type { EmptySource, SyncBackend, ScanReference } from '@/sync/sync-backend';
+import type { EmptySource, ScanListing, SyncBackend, ScanReference } from '@/sync/sync-backend';
 import type { ScanFile } from '@/validation/scan-file-schema';
 import { validateScanFile } from '@/validation/scan-file-schema';
 import { HttpStatusError, createSyncError, parseRetryAfter, scanTooLargeError } from '@/errors/sync-error';
@@ -122,8 +122,8 @@ export class DriveBackend implements SyncBackend {
 	private pollIntervalSeconds: () => number;
 	private armedSeconds = 0;
 	private intervalId: number | null = null;
-	private onScanDiscovered: ((refs: ScanReference[]) => Promise<void>) | null = null;
-	private onPollResult: { failed: (err: unknown) => void; succeeded: () => void } | null = null;
+	private onScanDiscovered: ((refs: ScanListing) => Promise<void>) | null = null;
+	private onPollResult: { failed: (err: unknown) => void; succeeded: (listing: ScanListing) => void } | null = null;
 	private importedScans: () => ReadonlySet<string> = () => new Set();
 	private onSourceEmpty: ((empty: EmptySource | null) => void) | null = null;
 	private account: string | null = null;
@@ -192,11 +192,11 @@ export class DriveBackend implements SyncBackend {
 		this.lastSyncTimestamp = timestamp;
 	}
 
-	setOnScanDiscovered(callback: (refs: ScanReference[]) => Promise<void>): void {
+	setOnScanDiscovered(callback: (refs: ScanListing) => Promise<void>): void {
 		this.onScanDiscovered = callback;
 	}
 
-	setOnPollResult(callbacks: { failed: (err: unknown) => void; succeeded: () => void }): void {
+	setOnPollResult(callbacks: { failed: (err: unknown) => void; succeeded: (listing: ScanListing) => void }): void {
 		this.onPollResult = callbacks;
 	}
 
@@ -287,7 +287,7 @@ export class DriveBackend implements SyncBackend {
 			if (refs.length > 0) {
 				await this.onScanDiscovered?.(refs);
 			} else {
-				this.onPollResult?.succeeded();
+				this.onPollResult?.succeeded(refs);
 			}
 		} catch (err) {
 			logger.warn(`Drive poll failed: ${errorMessage(err)}`);
@@ -305,7 +305,7 @@ export class DriveBackend implements SyncBackend {
 		}
 	}
 
-	async discoverUnsynced(): Promise<ScanReference[]> {
+	async discoverUnsynced(): Promise<ScanListing> {
 		const token = await this.oauthManager.getValidAccessToken();
 		logger.info('Got valid access token for Drive');
 
@@ -313,14 +313,16 @@ export class DriveBackend implements SyncBackend {
 		if (!folderId) {
 			logger.warn('PaperSync scans folder not found on Drive — nothing to sync');
 			this.onSourceEmpty?.('drive_no_folder');
-			return [];
+			return Object.assign([], { from: '' });
 		}
 		logger.info(`Found scans folder on Drive: ${folderId}`);
 
 		let query = `'${folderId}' in parents and trashed = false`;
-		if (this.lastSyncTimestamp) {
-			query += ` and createdTime > '${escapeQueryValue(this.lastSyncTimestamp)}'`;
-			logger.info(`Filtering for files created after ${this.lastSyncTimestamp}`);
+		// The cursor can move while Drive answers.
+		const from = this.lastSyncTimestamp;
+		if (from) {
+			query += ` and createdTime > '${escapeQueryValue(from)}'`;
+			logger.info(`Filtering for files created after ${from}`);
 		}
 
 		const allFiles = await this.listFiles(token, query);
@@ -332,14 +334,14 @@ export class DriveBackend implements SyncBackend {
 
 		// Nothing newer than the cursor is the normal case; only a listing of the whole
 		// folder can say that it holds no scans.
-		this.onSourceEmpty?.(jsonFiles.length === 0 && !this.lastSyncTimestamp ? 'drive_no_scans' : null);
+		this.onSourceEmpty?.(jsonFiles.length === 0 && !from ? 'drive_no_scans' : null);
 
 		const imported = this.importedScans();
 
 		// The cursor filter also hides a photo created at or before the cursor whose
 		// JSON landed after it (uploads finishing out of order). Look such companions
 		// up by name, with no time filter, before reporting them missing.
-		if (this.lastSyncTimestamp) {
+		if (from) {
 			const unpaired = jsonFiles
 				.map((f) => f.name.replace(/\.json$/, ''))
 				.filter((baseName) => !imported.has(baseName) && !imageFor(baseName, imageFiles));
@@ -363,7 +365,7 @@ export class DriveBackend implements SyncBackend {
 		const withImages = refs.filter((r) => r.imagePath !== '');
 		logger.info(`Found ${refs.length} scans, ${withImages.length} with paired images`);
 
-		return refs;
+		return Object.assign(refs, { from });
 	}
 
 	// Files are asked for by name, whatever the cursor says: these scans were

@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { clickButtonWhenPresent, closeSettings, configureFolderBackend, focusSettingsUI, openPluginSettings, syncNow, vaultBasePath, waitForNotes } from './helpers';
+import { clickButtonWhenPresent, closeSettings, configureFolderBackend, focusSettingsUI, openPluginSettings, switchToMainWindow, syncNow, vaultBasePath, waitForNotes } from './helpers';
 
 // Scans that did not import are listed in Settings with the reason and a Retry.
 
@@ -47,6 +47,9 @@ describe('Stuck scans in Settings', function () {
 		const text = await waitForRow((t) => t?.includes('2 scans could not be imported') ?? false, 'both files');
 		expect(text).toContain('cut.json: the file is damaged');
 		expect(text).toContain('future.json: made by a newer Papersync app, update this plugin to import it');
+		await switchToMainWindow();
+		expect(await browser.execute(() => Array.from(document.querySelectorAll('.status-bar-item')).map((item) => item.textContent)))
+			.toContain('Papersync: 2 scans not imported');
 
 		fs.rmSync(path.join(dir, 'cut.json'));
 		fs.rmSync(path.join(dir, 'future.json'));

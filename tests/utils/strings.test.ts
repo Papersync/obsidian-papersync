@@ -1,6 +1,11 @@
 import { STRINGS } from '@/utils/strings';
 
 describe('STRINGS template functions', () => {
+	it('STATUS_STUCK never says synced', () => {
+		expect(STRINGS.STATUS_STUCK(1)).toBe('Papersync: 1 scan not imported');
+		expect(STRINGS.STATUS_STUCK(2)).toBe('Papersync: 2 scans not imported');
+	});
+
 	it('STATUS_PENDING renders the pending count', () => {
 		expect(STRINGS.STATUS_PENDING(3)).toBe('Papersync: 3 pending');
 	});

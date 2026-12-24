@@ -1,4 +1,4 @@
-import type { ScanReference } from '@/sync/sync-backend';
+import type { ScanListing, ScanReference } from '@/sync/sync-backend';
 import type { SyncError, SyncErrorType } from '@/errors/sync-error';
 
 // Failures that come from the scan file itself: reading it again reads the same
@@ -7,12 +7,12 @@ const FOR_GOOD = new Set<SyncErrorType>(['schema_mismatch', 'scan_newer_version'
 
 export type StuckReason = Extract<
 	SyncErrorType,
-	'schema_mismatch' | 'scan_newer_version' | 'scan_too_large' | 'folder_access' | 'vault_write_failed' | 'drive_error' | 'permission_denied'
+	'schema_mismatch' | 'scan_newer_version' | 'scan_too_large' | 'folder_access' | 'vault_write_failed' | 'drive_error' | 'permission_denied' | 'note_busy'
 >;
 // Not in here: what clears by itself (network, a file still in the cloud) and what is
 // wrong with the connection rather than with one scan.
 const REASONS: ReadonlySet<SyncErrorType> = new Set<StuckReason>([
-	'schema_mismatch', 'scan_newer_version', 'scan_too_large', 'folder_access', 'vault_write_failed', 'drive_error', 'permission_denied',
+	'schema_mismatch', 'scan_newer_version', 'scan_too_large', 'folder_access', 'vault_write_failed', 'drive_error', 'permission_denied', 'note_busy',
 ]);
 
 export interface StuckScan {
@@ -22,9 +22,11 @@ export interface StuckScan {
 
 interface Entry {
 	type: SyncErrorType;
-	revision: string;
+	revision?: string;
 	createdTime?: string;
 	forGood: boolean;
+	/** The user knows. */
+	told: boolean;
 }
 
 /**
@@ -49,15 +51,29 @@ export class StuckScans {
 
 	/** Upload time of the oldest one: progress is not saved past it. */
 	get earliest(): string | null {
-		return [...this.entries.values()].flatMap(({ createdTime }) => createdTime ?? []).sort()[0] ?? null;
+		return this.oldest(() => true);
+	}
+
+	/** The oldest one that is still to be tried again: no listing may begin after it. */
+	get earliestPending(): string | null {
+		return this.oldest(({ forGood }) => !forGood);
+	}
+
+	private oldest(which: (entry: Entry) => boolean): string | null {
+		return [...this.entries.values()].filter(which).flatMap(({ createdTime }) => createdTime ?? []).sort()[0] ?? null;
+	}
+
+	has(scanId: string): boolean {
+		return this.entries.has(scanId);
 	}
 
 	add(ref: ScanReference, error: SyncError): void {
 		this.entries.set(ref.id, {
 			type: error.type,
-			revision: ref.revision ?? '',
+			revision: ref.revision,
 			createdTime: ref.createdTime,
 			forGood: !error.retriable && FOR_GOOD.has(error.type),
+			told: true,
 		});
 	}
 
@@ -68,19 +84,21 @@ export class StuckScans {
 	/** Its file has not changed since it failed for a reason in the file itself. */
 	failedForGood(ref: ScanReference): boolean {
 		const entry = this.entries.get(ref.id);
-		return entry !== undefined && entry.forGood && entry.revision === (ref.revision ?? '');
+		return entry !== undefined && entry.forGood && entry.revision === ref.revision;
 	}
 
 	/** The user was told about exactly this failure already. */
 	isKnown(ref: ScanReference, error: SyncError): boolean {
 		const entry = this.entries.get(ref.id);
-		return entry !== undefined && entry.type === error.type && entry.revision === (ref.revision ?? '');
+		return entry !== undefined && entry.told && entry.type === error.type && entry.revision === ref.revision;
 	}
 
-	/** Drops what a listing would have shown if it still existed. `cursor` is where that listing began. */
-	prune(listed: ReadonlySet<string>, cursor: string): void {
+	/** Drops what the listing would have shown if it still existed. */
+	prune(listing: ScanListing): void {
+		const listed = new Set(listing.map((ref) => ref.id));
+		const { from = '' } = listing;
 		for (const [id, { createdTime }] of this.entries) {
-			if (!listed.has(id) && (createdTime === undefined || createdTime > cursor)) {
+			if (!listed.has(id) && (createdTime === undefined || createdTime > from)) {
 				this.entries.delete(id);
 			}
 		}
@@ -88,6 +106,9 @@ export class StuckScans {
 
 	/** The user asked: everything is worth a try. */
 	retryAll(): void {
-		for (const entry of this.entries.values()) {entry.forGood = false;}
+		for (const entry of this.entries.values()) {
+			entry.forGood = false;
+			entry.told = false;
+		}
 	}
 }

@@ -1,5 +1,5 @@
 import { App, Notice } from 'obsidian';
-import type { SyncBackend, ScanReference } from '@/sync/sync-backend';
+import type { ScanListing, SyncBackend, ScanReference } from '@/sync/sync-backend';
 import { NoteCreator } from '@/notes/note-creator';
 import type { NoteCreatorConfig } from '@/notes/note-creator';
 import type { SyncError, SyncErrorType } from '@/errors/sync-error';
@@ -28,6 +28,20 @@ const NETWORK_WAIT_ERRORS = new Set<SyncErrorType>(['icloud_offloaded', 'network
 // A background Drive poll that fails with a network or server error this many
 // times in a row shows the error; a lost sign-in or permission shows at once.
 export const POLL_FAILURES_SHOWN = 3;
+// A file that is still in the cloud is waited for up to half a minute. After this many
+// in a row that did not come, the rest of them wait for the next pass, which begins with
+// the ones not tried yet: a few that never come cannot keep the others from being tried.
+const MISSED_DOWNLOADS_PER_PASS = 3;
+
+/** Keeps the ids of scans whose file still has to be marked, on this computer. */
+export interface UnmarkedStore {
+	load(): string[];
+	save(scanIds: string[]): void;
+}
+
+function earlier(a: string | null, b: string | null | undefined): string | null {
+	return !b ? a : a === null || b < a ? b : a;
+}
 
 export class SyncEngine {
 	private backend: SyncBackend;
@@ -51,9 +65,12 @@ export class SyncEngine {
 	// they must not count toward the "syncing N" notice. In memory only: it never
 	// skips a fetch, the JSON's synced flag still decides what imports.
 	private syncedThisSession = new Set<string>();
-	// Scans written into a note whose "synced" mark could not be written back yet. Their
-	// note lists them, so without this the mark would never be tried again.
-	private unmarked = new Set<string>();
+	// Scans that are in a note but whose file is not marked yet: that failed, or Obsidian
+	// closed in between. Only the mark is made up for. They are never written again, even
+	// if their note was moved or deleted since.
+	private unmarked: Set<string>;
+	// Scans whose file did not come down when it was last tried: they go last.
+	private missedDownloads = new Set<string>();
 	// How many scans were waiting for download when that was last said.
 	private saidWaiting = 0;
 	// A background retry: it must not announce "nothing new" or "offline"
@@ -82,8 +99,10 @@ export class SyncEngine {
 		state: SyncState,
 		// Test-only (settings.companionGraceOverrideMs, E2E-injected, never persisted
 		// across a load): a shorter companion grace so specs need not wait it out.
-		graceOverride?: GraceOverrideSupplier
+		graceOverride?: GraceOverrideSupplier,
+		private readonly unmarkedStore: UnmarkedStore = { load: () => [], save: () => undefined }
 	) {
+		this.unmarked = new Set(unmarkedStore.load());
 		this.companionGrace = new CompanionGrace(() => this.forceSyncNow({ quiet: true }), graceOverride);
 		this.backend = backend;
 		this.noteCreator = new NoteCreator(app, app.vault, noteConfig);
@@ -99,7 +118,7 @@ export class SyncEngine {
 		});
 		backend.setOnPollResult?.({
 			failed: (err) => this.handlePollFailure(err),
-			succeeded: () => this.handleEmptyPoll(),
+			succeeded: (listing) => this.handleEmptyPoll(listing),
 		});
 		backend.setImportedScans?.(() => {
 			const imported = importedScans(app);
@@ -174,12 +193,10 @@ export class SyncEngine {
 			if (refs.length > 0) {
 				await this.processBatch(refs, answer);
 			} else {
-				this.retryLater.clear();
-				this.pendingNetwork.clear();
-				this.nothingListed();
+				this.nothingListed(refs);
 				this.state.recordSyncCompleted(0);
 				if (answer) {
-					new Notice(this.nothingNewNotice());
+					new Notice(this.nothingImportedNotice());
 				}
 			}
 		} catch (err) {
@@ -196,7 +213,7 @@ export class SyncEngine {
 		}
 	}
 
-	private async processBatch(refs: ScanReference[], manual = false): Promise<void> {
+	private async processBatch(refs: ScanListing, manual = false): Promise<void> {
 		// A discovery that finished after stop() (Change Storage, unload) must not
 		// import from the source that was just abandoned.
 		if (!this.active) {return;}
@@ -206,39 +223,30 @@ export class SyncEngine {
 		}
 
 		try {
-			// A full discovery lists every unsynced scan, so a retry entry it no longer
-			// lists was synced or removed in the meantime.
-			const todo = refs.filter((ref) => !ref.imported);
-			const listed = new Set(todo.map((ref) => ref.id));
-			for (const id of this.retryLater) {
-				if (!listed.has(id)) {this.retryLater.delete(id);}
-			}
-			for (const id of this.pendingNetwork) {
-				if (!listed.has(id)) {this.pendingNetwork.delete(id);}
-			}
-			this.stuck.prune(listed, this.sessionCursor);
+			const open = refs.filter((ref) => !ref.imported);
+			this.forgetUnlisted(refs, open);
 			// Read once per batch so a settings edit cannot change attachment
 			// handling halfway through a scan.
 			const downloadImages = this.noteCreator.config.downloadImages;
 			// Missing companions stay eligible for text-only recovery after grace.
-			const unsyncedRefs = todo.sort((a, b) => {
+			const unsyncedRefs = open.filter((ref) => !this.unmarked.has(ref.id)).sort((a, b) => {
 				// Order by createdTime so the persisted cursor can advance as a
 				// contiguous high-water mark (see earliestFailureTime below). Refs
-				// without a createdTime (folder backend) keep a stable id order and
-				// never touch the cursor.
+				// without a createdTime (folder backend) keep a stable id order, after the
+				// ones not known to be hard to get, and never touch the cursor.
 				const at = a.createdTime ?? '';
 				const bt = b.createdTime ?? '';
 				if (at !== bt) {
 					return at < bt ? -1 : 1;
 				}
-				return a.id.localeCompare(b.id);
+				return Number(this.missedDownloads.has(a.id)) - Number(this.missedDownloads.has(b.id)) || a.id.localeCompare(b.id);
 			});
 			let remaining = unsyncedRefs.length;
 			// Announce only scans that will do work: not a re-check of a scan already
 			// waiting for its photo, nor a re-list of one this session already synced.
 			const workCount = unsyncedRefs.filter(
-				(ref) => !this.companionGrace.has(ref.id) && !this.syncedThisSession.has(ref.id) && !this.unmarked.has(ref.id)
-					&& !this.stuck.failedForGood(ref)
+				(ref) => !this.companionGrace.has(ref.id) && !this.syncedThisSession.has(ref.id) 
+					&& (manual || !(this.stuck.has(ref.id) || this.pendingNetwork.has(ref.id)))
 			).length;
 
 			if (remaining > 0) {this.state.setStatus('syncing', remaining);}
@@ -249,6 +257,19 @@ export class SyncEngine {
 				if (announced) {return;}
 				announced = true;
 				new Notice(STRINGS.NOTICE_SYNCING(workCount));
+			};
+
+			// One busy note can hold up several scans.
+			let saidBusy = !manual && this.stuck.list.some(({ reason }) => reason === 'note_busy');
+			const isKnown = (ref: ScanReference, error: SyncError): boolean => {
+				// How many scans wait for their download is said once, at the end.
+				if (error.type === 'icloud_offloaded') {return true;}
+				if (error.type === 'note_busy') {
+					const said = saidBusy;
+					saidBusy = true;
+					return said;
+				}
+				return !manual && this.stuck.isKnown(ref, error);
 			};
 
 			// The note each imported scan went into, in import order.
@@ -262,12 +283,10 @@ export class SyncEngine {
 			// refs and the earliest failure, then advance to a contiguous high-water mark
 			// (the max success time strictly before any failure) after the loop
 			// (saveProgress).
-			let earliestFailureTime: string | null = null;
+			let earliestFailureTime = await this.markImported(open.filter((ref) => this.unmarked.has(ref.id)));
 			// Scans a note already lists are behind us without having been opened.
 			const processedTimes = refs.filter((ref) => ref.imported).flatMap((ref) => ref.createdTime ?? []);
-			// Files still in the cloud wait up to half a minute each. When one does not
-			// come, the others will not either: they are not tried one by one.
-			let cloudUnreachable = false;
+			let missedInARow = 0;
 
 			batches: for (let i = 0; i < unsyncedRefs.length; i += BATCH_SIZE) {
 				const chunk = unsyncedRefs.slice(i, i + BATCH_SIZE);
@@ -283,7 +302,7 @@ export class SyncEngine {
 						remaining--;
 						continue;
 					}
-					if (cloudUnreachable && ref.offloaded) {
+					if (missedInARow >= MISSED_DOWNLOADS_PER_PASS && ref.offloaded) {
 						this.pendingNetwork.add(ref.id);
 						this.retryLater.add(ref.id);
 						remaining--;
@@ -329,6 +348,7 @@ export class SyncEngine {
 								if (downloadImages && imageData === null) {this.latePhotos.importedWithoutPhoto(ref.id);}
 							}
 							written = scanFile;
+							this.setUnmarked(ref.id, true);
 							await this.backend.markSynced(ref, scanFile);
 							this.pendingNetwork.delete(ref.id);
 							this.companionGrace.complete(ref.id);
@@ -344,7 +364,7 @@ export class SyncEngine {
 								this.pendingNetwork.delete(ref.id);
 								return 'skipped';
 							}
-							if (!this.pendingNetwork.has(ref.id)) {announce();}
+							announce();
 							throw err;
 						}
 					}, (error) => {
@@ -352,18 +372,19 @@ export class SyncEngine {
 						if (error.retriable) {
 							this.retryLater.add(ref.id);
 						}
-					}, (error) => !manual && (this.stuck.isKnown(ref, error) || this.unmarked.has(ref.id)
-						|| (this.pendingNetwork.has(ref.id) && NETWORK_WAIT_ERRORS.has(error.type))));
+					}, (error) => isKnown(ref, error));
 
 					// The error handler already surfaced the failure's notice.
 					if (result === null) {failed++;}
 					const gaveUp = failure as SyncError | null;
-					if (gaveUp?.type === 'icloud_offloaded') {cloudUnreachable = true;}
-					if (result === null && written) {
-						this.unmarked.add(ref.id);
+					if (gaveUp?.type === 'icloud_offloaded') {
+						missedInARow++;
+						this.missedDownloads.add(ref.id);
 					} else {
-						this.unmarked.delete(ref.id);
+						if (ref.offloaded) {missedInARow = 0;}
+						this.missedDownloads.delete(ref.id);
 					}
+					if (written && result !== null) {this.setUnmarked(ref.id, false);}
 					// A scan that is in its note is not stuck, whatever happened to its file.
 					if (gaveUp && !written) {
 						this.stuck.add(ref, gaveUp);
@@ -379,11 +400,8 @@ export class SyncEngine {
 						} else {
 							this.pendingNetwork.delete(ref.id);
 						}
-						// Refs are processed in ascending createdTime order, so the first failure
-						// we see is the earliest — record it once as the cursor ceiling.
-						if (ref.createdTime && earliestFailureTime === null) {
-							earliestFailureTime = ref.createdTime;
-						}
+						// The cursor ceiling.
+						earliestFailureTime = earlier(earliestFailureTime, ref.createdTime);
 					}
 
 					if (result !== null) {
@@ -462,7 +480,8 @@ export class SyncEngine {
 	// scan too: after a restart, or an update of the plugin, it is listed and tried again.
 	private saveProgress(dealtWith: string[], ceiling: string | null): void {
 		const newest = (times: string[]): string => times.reduce((a, b) => (a > b ? a : b), '');
-		const done = ceiling === null ? dealtWith : dealtWith.filter((time) => time < ceiling);
+		const limit = earlier(ceiling, this.stuck.earliestPending);
+		const done = limit === null ? dealtWith : dealtWith.filter((time) => time < limit);
 		const reached = newest(done);
 		if (reached !== '') {
 			this.sessionCursor = reached;
@@ -473,10 +492,55 @@ export class SyncEngine {
 	}
 
 	// A complete listing without a scan in it.
-	private nothingListed(): void {
-		this.stuck.prune(new Set(), this.sessionCursor);
+	private nothingListed(listing: ScanListing): void {
+		this.forgetUnlisted(listing, []);
 		this.saveProgress([], null);
 		this.state.setStuck(this.stuck.list);
+	}
+
+	// A complete listing shows every scan that is still to be imported, so whatever was
+	// waiting and is not in it was imported elsewhere or removed.
+	private forgetUnlisted(listing: ScanListing, open: ScanReference[]): void {
+		const listed = new Set(open.map((ref) => ref.id));
+		for (const waiting of [this.retryLater, this.pendingNetwork, this.missedDownloads]) {
+			for (const id of waiting) {
+				if (!listed.has(id)) {waiting.delete(id);}
+			}
+		}
+		this.stuck.prune(listing);
+		// A listing that began later says nothing about them.
+		if (listing.from === undefined) {
+			for (const id of this.unmarked) {
+				if (!listed.has(id)) {this.setUnmarked(id, false);}
+			}
+		}
+	}
+
+	private setUnmarked(scanId: string, unmarked: boolean): void {
+		if (unmarked) {this.unmarked.add(scanId);} else {this.unmarked.delete(scanId);}
+		this.unmarkedStore.save([...this.unmarked]);
+	}
+
+	// Marks the files of scans that are in their notes already. One attempt each: it is
+	// made up for on every pass. Returns the upload time of the oldest one still to do.
+	private async markImported(refs: ScanReference[]): Promise<string | null> {
+		let earliest: string | null = null;
+		for (const ref of refs) {
+			try {
+				await this.backend.markSynced(ref);
+				this.setUnmarked(ref.id, false);
+			} catch (err) {
+				const error = this.errorHandler.classify(err);
+				if (error.type === 'scan_missing') {
+					this.setUnmarked(ref.id, false);
+					continue;
+				}
+				logger.warn(`Scan ${ref.id} is imported but not marked yet: ${error.message}`);
+				if (error.retriable) {this.retryLater.add(ref.id);}
+				earliest = earlier(earliest, ref.createdTime);
+			}
+		}
+		return earliest;
 	}
 
 	// Retry in Settings: try every scan that did not import, also those a Drive listing
@@ -502,12 +566,11 @@ export class SyncEngine {
 
 	// A background poll listed nothing to sync: the listing is complete, so nothing
 	// is waiting any more, and an error from earlier polls is over.
-	private handleEmptyPoll(): void {
+	private handleEmptyPoll(listing: ScanListing): void {
 		this.pollFailures = 0;
-		this.retryLater.clear();
-		this.nothingListed();
-		if (this.state.status === 'error' || this.pendingNetwork.size > 0) {
-			this.pendingNetwork.clear();
+		const waited = this.pendingNetwork.size > 0;
+		this.nothingListed(listing);
+		if (this.state.status === 'error' || waited) {
 			this.state.recordSyncCompleted(this.companionGrace.pendingCount);
 		}
 		void this.latePhotos.run(false);

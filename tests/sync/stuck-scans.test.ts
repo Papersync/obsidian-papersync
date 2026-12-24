@@ -7,7 +7,7 @@ import * as obsidian from 'obsidian';
 import { FolderBackend } from '@/sync/folder-backend';
 import { SyncEngine } from '@/sync/sync-engine';
 import { SyncState } from '@/sync/sync-state';
-import type { ScanReference, SyncBackend } from '@/sync/sync-backend';
+import type { ScanListing, ScanReference, SyncBackend } from '@/sync/sync-backend';
 import type { ScanFile } from '@/validation/scan-file-schema';
 import { ErrorHandler } from '@/errors/error-handler';
 import { createSyncError } from '@/errors/sync-error';
@@ -55,8 +55,8 @@ class Drive {
 		return {
 			polls: true,
 			setImportedScans: (read) => { imported = read; },
-			discoverUnsynced: () => Promise.resolve([...this.files].filter(([, f]) => f.at > from)
-				.map(([id, f]): ScanReference => ({ id, jsonPath: id, imagePath: '', createdTime: f.at, revision: 'r1', imported: imported().has(id) }))),
+			discoverUnsynced: () => Promise.resolve(Object.assign([...this.files].filter(([, f]) => f.at > from)
+				.map(([id, f]): ScanReference => ({ id, jsonPath: id, imagePath: '', createdTime: f.at, revision: 'r1', imported: imported().has(id) })), { from }) as ScanListing),
 			fetchScan: (ref) => {
 				this.downloads.push(ref.id);
 				const file = this.files.get(ref.id)!;
@@ -133,6 +133,38 @@ describe('Google Drive', () => {
 		await retry();
 		expect(state.snapshot.stuck).toEqual([]);
 		expect(state.lastSyncTimestamp).toBe(at(10));
+	});
+
+	it('Sync now does not say that all is synced', async () => {
+		const drive = new Drive();
+		drive.files.set('bad', { at: at(9), error: newer() });
+		const { run } = start(drive.connect());
+		await run();
+		notices = [];
+		await run(false);
+		expect(notices).toEqual([STRINGS.NOTICE_NOTHING_NEW_SKIPPED(1)]);
+	});
+
+	it('Retry while a listing that began after it is on its way does not lose it', async () => {
+		const drive = new Drive();
+		drive.files.set('bad', { at: at(9), error: newer() }).set('later', { at: at(10) });
+		const backend = drive.connect();
+		let discovered!: (refs: ScanListing) => Promise<void>;
+		backend.setOnScanDiscovered = (callback) => { discovered = callback; };
+		const { engine, state, run } = start(backend);
+		await run();
+		drive.files.set('new', { at: at(11) });
+		const poll = await backend.discoverUnsynced();
+		expect(poll.map((ref) => ref.id)).toEqual(['new']);
+
+		drive.files.get('bad')!.error = undefined;
+		const retry = engine.retryStuck();
+		await settle(Promise.all([retry, discovered(poll)]));
+		await settle(new Promise((resolve) => setTimeout(resolve, 1000)));
+
+		expect(['bad', 'later', 'new'].map(textOf)).toEqual([1, 1, 1]);
+		expect(state.snapshot.stuck).toEqual([]);
+		expect(state.lastSyncTimestamp).toBe(at(11));
 	});
 
 	it('stays behind the oldest of several', async () => {

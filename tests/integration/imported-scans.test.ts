@@ -12,6 +12,7 @@ import { SyncEngine } from '@/sync/sync-engine';
 import { SyncState } from '@/sync/sync-state';
 import type { SyncBackend } from '@/sync/sync-backend';
 import { ErrorHandler } from '@/errors/error-handler';
+import { createSyncError } from '@/errors/sync-error';
 import type { OAuthManager } from '@/auth/oauth-manager';
 import { STRINGS } from '@/utils/strings';
 import { FakeVault } from '../fake-vault';
@@ -28,9 +29,15 @@ let vault: FakeVault;
 let notices: string[];
 let opened: string[];
 
+// What this computer remembers between two starts.
+let unmarked: string[];
+
 function sync(backend: SyncBackend = new FolderBackend(dir)): { engine: SyncEngine; state: SyncState } {
 	const state = new SyncState('');
-	return { engine: new SyncEngine(backend, vault.app, config, new ErrorHandler(), state), state };
+	const engine = new SyncEngine(backend, vault.app, config, new ErrorHandler(), state, undefined, {
+		load: () => unmarked, save: (ids) => { unmarked = ids; },
+	});
+	return { engine, state };
 }
 
 const scanJson = (id: string, extra: object = {}): string => JSON.stringify({
@@ -45,6 +52,7 @@ beforeEach(() => {
 	vault = new FakeVault();
 	notices = [];
 	opened = [];
+	unmarked = [];
 	jest.spyOn(obsidian, 'Notice').mockImplementation(function (m: string | DocumentFragment) {
 		notices.push(typeof m === 'string' ? m : (m.textContent ?? ''));
 	} as never);
@@ -146,6 +154,45 @@ it('a scan that could not be marked as imported is in its note once, whatever th
 	expect(textOf('scan')).toBe(1);
 });
 
+describe('a scan that is in its note but could not be marked', () => {
+	async function importUnmarked(): Promise<void> {
+		write('a');
+		const backend = new FolderBackend(dir);
+		jest.spyOn(backend, 'markSynced').mockRejectedValue(createSyncError('folder_access', 'EROFS'));
+		const { engine } = sync(backend);
+		await engine.forceSyncNow({ quiet: true });
+		vault.rename(NOTE, 'Archive/Meeting.md');
+		write('b');
+		await engine.forceSyncNow({ quiet: true });
+		engine.stop();
+	}
+
+	it('is not written again when its note was renamed, and marked as soon as that works', async () => {
+		await importUnmarked();
+		expect([textOf('a'), textOf('b')]).toEqual([1, 1]);
+		expect(synced('a')).toBe(false);
+
+		// After a restart too, so a note thrown away later does not come back.
+		await sync().engine.forceSyncNow({ quiet: true });
+		expect([synced('a'), synced('b')]).toEqual([true, true]);
+		expect(unmarked).toEqual([]);
+		vault.remove('Archive/Meeting.md');
+		await sync().engine.forceSyncNow({ quiet: true });
+		expect([textOf('a'), textOf('b')]).toEqual([0, 1]);
+	});
+
+	it('is forgotten when its file is gone', async () => {
+		await importUnmarked();
+		expect(unmarked).toEqual(['a', 'b']);
+		fs.rmSync(path.join(dir, 'b.json'));
+		const backend = new FolderBackend(dir);
+		jest.spyOn(backend, 'markSynced').mockRejectedValue(createSyncError('scan_missing', 'gone'));
+		await sync(backend).engine.forceSyncNow({ quiet: true });
+		expect(unmarked).toEqual([]);
+		expect(textOf('a')).toBe(1);
+	});
+});
+
 it('two computers: what the first one imported is not opened by the second', async () => {
 	write('a');
 	await sync().engine.forceSyncNow();
@@ -231,7 +278,7 @@ describe('files that are still in the cloud', () => {
 	const pass = (engine: SyncEngine, quiet = false): Promise<void> => settle(engine.forceSyncNow({ quiet }));
 
 	it('are said to wait, without trying each of them, and imported once they are down', async () => {
-		const ids = ['a', 'b', 'c'];
+		const ids = ['a', 'b', 'c', 'd', 'e'];
 		for (const id of ids) { write(id); }
 		evict(ids);
 		const backend = new FolderBackend(dir);
@@ -239,9 +286,9 @@ describe('files that are still in the cloud', () => {
 		const { engine, state } = sync(backend);
 
 		await pass(engine);
-		expect(new Set(offline.mock.calls.map(([ref]) => ref.id)).size).toBe(1);
-		expect(notices).toContain(STRINGS.NOTICE_WAITING_FOR_DOWNLOAD(3));
-		expect(state.pendingCount).toBe(3);
+		expect(offline.mock.calls.map(([ref]) => ref.id)).toEqual(['a', 'b', 'c']);
+		expect(notices).toContain(STRINGS.NOTICE_WAITING_FOR_DOWNLOAD(5));
+		expect(state.pendingCount).toBe(5);
 		expect(opened).toEqual([]);
 
 		// The retries that follow by themselves do not repeat it; asking does.
@@ -249,12 +296,28 @@ describe('files that are still in the cloud', () => {
 		await pass(engine, true);
 		expect(notices).toEqual([]);
 		await pass(engine);
-		expect(notices).toContain(STRINGS.NOTICE_WAITING_FOR_DOWNLOAD(3));
+		expect(notices).toContain(STRINGS.NOTICE_WAITING_FOR_DOWNLOAD(5));
 
 		offline.mockRestore();
 		await pass(engine, true);
-		expect(ids.map(textOf)).toEqual([1, 1, 1]);
+		expect(ids.map(textOf)).toEqual([1, 1, 1, 1, 1]);
 		expect(state.pendingCount).toBe(0);
+		engine.stop();
+	});
+
+	it('one that never comes down does not keep the others out', async () => {
+		const ids = ['a', 'b', 'c', 'd', 'e', 'f'];
+		for (const id of ids) { write(id); }
+		evict(ids);
+		const backend = new FolderBackend(dir);
+		const fetchScan = backend.fetchScan.bind(backend);
+		jest.spyOn(backend, 'fetchScan').mockImplementation((ref) => (['a', 'b', 'c'].includes(ref.id)
+			? Promise.reject(createSyncError('icloud_offloaded', 'not down yet')) : fetchScan(ref)));
+		const { engine, state } = sync(backend);
+		await pass(engine, true);
+		await pass(engine, true);
+		expect(ids.map(textOf)).toEqual([0, 0, 0, 1, 1, 1]);
+		expect(state.pendingCount).toBe(3);
 		engine.stop();
 	});
 

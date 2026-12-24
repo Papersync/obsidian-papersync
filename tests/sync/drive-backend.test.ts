@@ -184,7 +184,7 @@ describe('DriveBackend', () => {
 
 			const backend = new DriveBackend(makeOAuthManager(), 30);
 			const refs = await backend.discoverUnsynced();
-			expect(refs).toEqual([]);
+			expect(refs).toHaveLength(0);
 		});
 
 		it('returns empty when a folder-search response omits the files array (files ?? [])', async () => {
@@ -193,7 +193,7 @@ describe('DriveBackend', () => {
 
 			const backend = new DriveBackend(makeOAuthManager(), 30);
 			const refs = await backend.discoverUnsynced();
-			expect(refs).toEqual([]);
+			expect(refs).toHaveLength(0);
 		});
 
 		it('treats a file-listing response with no files array as empty (files ?? [])', async () => {
@@ -203,7 +203,7 @@ describe('DriveBackend', () => {
 
 			const backend = new DriveBackend(makeOAuthManager(), 30);
 			const refs = await backend.discoverUnsynced();
-			expect(refs).toEqual([]);
+			expect(refs).toHaveLength(0);
 		});
 
 		it('applies an explicit constructor lastSyncTimestamp to the query (?? provided side)', async () => {

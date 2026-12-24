@@ -2,6 +2,7 @@
 // starts nothing.
 import PaperSyncPlugin from '@/main';
 import { DEFAULT_SETTINGS } from '@/settings';
+import { SyncEngine } from '@/sync/sync-engine';
 
 type TestPlugin = PaperSyncPlugin & { saveData: jest.Mock };
 
@@ -21,6 +22,17 @@ describe('PaperSyncPlugin sync lifecycle', () => {
 		plugin.stopSync();
 		expect(stop).toHaveBeenCalledTimes(1);
 		expect(plugin.syncEngine).toBeNull();
+	});
+
+	it('runs one engine when sync is started twice at the same time', async () => {
+		const plugin = makePlugin();
+		const running = new Set<SyncEngine>();
+		const start = jest.spyOn(SyncEngine.prototype, 'start').mockImplementation(function (this: SyncEngine) { running.add(this); });
+		const stop = jest.spyOn(SyncEngine.prototype, 'stop').mockImplementation(function (this: SyncEngine) { running.delete(this); });
+		await Promise.all([plugin.startSync(), plugin.startSync()]);
+		expect([...running]).toEqual([plugin.syncEngine]);
+		start.mockRestore();
+		stop.mockRestore();
 	});
 
 	it('does not start an engine when the plugin was unloaded during startSync', async () => {

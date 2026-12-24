@@ -97,14 +97,13 @@ describe('SyncEngine reruns and retries', () => {
 		const engine = makeEngine(backend);
 		engine.start();
 
-		const pass = backend.discovered([ref('a')]);
-		await jest.advanceTimersByTimeAsync(4_000); // the in-batch 1 s + 3 s retries
-		await pass;
-		expect(backend.fetchScan).toHaveBeenCalledTimes(3);
+		// Once a pass: the backend waited for the download already.
+		await backend.discovered([ref('a')]);
+		expect(backend.fetchScan).toHaveBeenCalledTimes(1);
 
-		await jest.advanceTimersByTimeAsync(RETRY_SCHEDULE_MS[0] + 4_000);
+		await jest.advanceTimersByTimeAsync(RETRY_SCHEDULE_MS[0]);
 		expect(backend.discoverUnsynced).toHaveBeenCalledTimes(1);
-		expect(backend.fetchScan).toHaveBeenCalledTimes(6);
+		expect(backend.fetchScan).toHaveBeenCalledTimes(2);
 
 		(backend.fetchScan as jest.Mock).mockResolvedValue(scan);
 		await jest.advanceTimersByTimeAsync(RETRY_SCHEDULE_MS[0]);

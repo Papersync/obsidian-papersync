@@ -25,8 +25,15 @@ export interface ScanReference {
 // the wrong Google account or the wrong folder, which "all synced" would hide.
 export type EmptySource = 'drive_no_folder' | 'drive_no_scans' | 'folder_no_scans';
 
+// What a discovery found. It is complete, so a scan it does not list is gone, unless
+// the listing began after it.
+export type ScanListing = ScanReference[] & {
+	/** The upload time a cursor-based listing began after: it says nothing about older scans. */
+	from?: string;
+};
+
 export interface SyncBackend {
-	discoverUnsynced(): Promise<ScanReference[]>;
+	discoverUnsynced(): Promise<ScanListing>;
 	fetchScan(ref: ScanReference): Promise<ScanFile>;
 	/** null means the companion is absent, not inaccessible or offloaded. */
 	fetchImage(ref: ScanReference): Promise<ArrayBuffer | null>;
@@ -38,7 +45,7 @@ export interface SyncBackend {
 	// Push-based backends (FolderBackend, DriveBackend) report freshly discovered
 	// scans through this callback; backends without a watcher omit it.
 	// The callback runs the import, so a backend must catch its promise.
-	setOnScanDiscovered?(callback: (refs: ScanReference[]) => Promise<void>): void;
+	setOnScanDiscovered?(callback: (refs: ScanListing) => Promise<void>): void;
 	// Cursor-based backends (DriveBackend) persist the sync high-water mark so the
 	// next poll only re-queries newer scans; folder scanning does not use a cursor.
 	updateLastSyncTimestamp?(timestamp: string): void;
@@ -50,7 +57,7 @@ export interface SyncBackend {
 	// state instead of only a log line, and the next good one clears it. A discovery
 	// that found scans is reported through setOnScanDiscovered instead of succeeded.
 	// A folder reports no failures here: it has setOnUnavailable.
-	setOnPollResult?(callbacks: { failed: (err: unknown) => void; succeeded: () => void }): void;
+	setOnPollResult?(callbacks: { failed: (err: unknown) => void; succeeded: (listing: ScanListing) => void }): void;
 	// The scans the vault's notes list, asked for once per discovery.
 	setImportedScans?(read: () => ReadonlySet<string>): void;
 	// Every discovery says whether the place it looked in holds any scan (null = it

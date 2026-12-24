@@ -295,7 +295,7 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 		if (!this.syncButton || !this.syncDesc) {
 			return;
 		}
-		const { status, pendingCount, emptySource } = this.plugin.syncState.snapshot;
+		const { status, pendingCount, emptySource, stuck } = this.plugin.syncState.snapshot;
 		const isBusy = status === 'syncing';
 
 		this.setSyncBusy(isBusy);
@@ -304,7 +304,9 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 		const lastSync = lastSyncAt
 			? `Last sync ${new Date(lastSyncAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
 			: '';
-		const syncedText = [pendingCount > 0 ? STRINGS.SETTINGS_WAITING(pendingCount) : 'Synced', lastSync].filter((t) => t !== '').join('. ');
+		// Not "Synced" above a list of scans that did not import.
+		const state = pendingCount > 0 ? STRINGS.SETTINGS_WAITING(pendingCount) : stuck.length > 0 ? '' : 'Synced';
+		const syncedText = [state, lastSync].filter((t) => t !== '').join('. ');
 		const statusText = isBusy
 			? `Syncing (${pendingCount} pending)...`
 			: status === 'error'
