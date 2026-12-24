@@ -1,4 +1,5 @@
 import { TFile, TFolder } from 'obsidian';
+import { diskSize } from '../disk-size';
 
 import { NoteCreator } from '@/notes/note-creator';
 import { validateScanFile } from '@/validation/scan-file-schema';
@@ -42,6 +43,7 @@ const mockVault = {
 	adapter: {
 		read: jest.fn().mockResolvedValue(''),
 		write: jest.fn().mockResolvedValue(undefined),
+		stat: () => diskSize(mockVault.createBinary)(),
 	},
 };
 
@@ -511,7 +513,7 @@ describe('NoteCreator', () => {
 		expect(mockVault.create).not.toHaveBeenCalled();
 	});
 
-	it('skips image download when downloadImages=false', async () => {
+	it('leaves the embed line out for a scan without a photo', async () => {
 		const noImageConfig = { ...defaultConfig, downloadImages: false };
 		const noImageCreator = new NoteCreator(
 			{ ...mockApp, vault: mockVault } as any,
@@ -520,14 +522,14 @@ describe('NoteCreator', () => {
 		);
 
 		const scan = makeScanFile();
-		await noImageCreator.createOrAppend(scan, new ArrayBuffer(10), 'scan-noimg');
+		await noImageCreator.createOrAppend(scan, null, 'scan-noimg');
 
 		expect(mockVault.createBinary).not.toHaveBeenCalled();
 		const content = mockVault.create.mock.calls[0]?.[1] as string;
 		// The broken empty-embed line is stripped, not shipped into the note.
 		expect(content).not.toContain('![[]]');
-		// The callout header still renders (only the empty embed line was dropped).
-		expect(content).toContain('[!abstract]- Original scan');
+		// Nor the callout around it: empty, it is a bar that can't be folded.
+		expect(content).not.toContain('[!abstract]');
 	});
 
 	describe('without a photo', () => {

@@ -48,14 +48,6 @@ describe('a first line "---" that nothing closes', () => {
 	});
 });
 
-it('a late photo finds its place next to a drawn line that was written as "***"', async () => {
-	const template = '![[{{ps_image_file}}]]\n\n{{ps_markdown}}';
-	const vault = await add('---\nMine\n', 'Buy milk\n\n---', template, true);
-	const creator = new NoteCreator(vault.app, vault.app.vault, { templateString: template, saveTo: 'custom', customFolder: 'Notes', customFileName: 'Inbox', attachmentsFolder: 'Files', downloadImages: true });
-	expect((await creator.addPhoto(vault.files.get(NOTE)!, scan('Buy milk\n\n---'), new ArrayBuffer(4), 's')).outcome).toBe('added');
-	expect(vault.text.get(NOTE)).toContain('---\nMine\n\n![[Files/papersync-s.jpg]]\n\nBuy milk\n\n***\n');
-});
-
 describe('a byte order mark at the start of the file', () => {
 	it('does not turn the properties into text', async () => {
 		const vault = await add('\uFEFF---\ntitle: T\ntags: [a]\n---\nMine\n', 'Buy milk');
@@ -85,11 +77,6 @@ describe('something else than properties between two "---" lines', () => {
 		expect(vault.text.get(NOTE)!.startsWith(`${note}\n\n***\n`)).toBe(true);
 		expect(vault.text.get(NOTE)).toContain('Buy milk\n');
 		expect(vault.text.get(NOTE)).not.toContain('papersync-scans');
-	});
-
-	it('the user is told when a photo that is still to come cannot be remembered there', async () => {
-		await add('---\n- one\n- two\n---\nMine', 'Buy milk', DEFAULT, true);
-		expect(notices).toEqual([STRINGS.NOTICE_PHOTO_NOT_EXPECTED(NOTE)]);
 	});
 
 	it('an empty block takes the properties', async () => {

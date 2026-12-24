@@ -235,30 +235,6 @@ describe('Google Drive', () => {
 		expect(state.lastSyncTimestamp).toBe(reached);
 	});
 
-	it('one that fails while Sync now is still downloading a late photo is not forgotten', async () => {
-		const drive = new Drive();
-		drive.files.set('old', { at: at(8) });
-		vault.put('Notes/2026-12-23.md', '---\npapersync-scans: [old]\npapersync-missing-photos: [old]\n---\nText of old\n');
-		const backend = drive.connect(at(8));
-		let discovered!: (refs: ScanListing) => Promise<void>;
-		backend.setOnScanDiscovered = (callback) => { discovered = callback; };
-		backend.findScans = () => Promise.resolve([{ id: 'old', jsonPath: 'old', imagePath: 'photo' }]);
-		let photo!: () => void;
-		backend.fetchImage = () => new Promise((resolve) => { photo = () => resolve(new ArrayBuffer(4)); });
-		const state = new SyncState(at(8));
-		const engine = new SyncEngine(backend, vault.app, { ...config, templateString: '{{ps_markdown}}\n![[{{ps_image_file}}]]\n', downloadImages: true }, new ErrorHandler(), state);
-		const syncNow = engine.forceSyncNow();
-		await settle(new Promise((resolve) => setTimeout(resolve, 100)));
-
-		drive.files.set('new', { at: at(10), error: newer() });
-		await settle(discovered(await backend.discoverUnsynced()));
-		photo();
-		await settle(syncNow);
-		expect(state.snapshot.stuck).toEqual([{ fileName: 'new.json', reason: 'scan_newer_version' }]);
-		expect(state.lastSyncTimestamp).toBe(at(8));
-		engine.stop();
-	});
-
 	it('stays behind the oldest of several', async () => {
 		const drive = new Drive();
 		drive.files.set('a', { at: at(7) }).set('b', { at: at(8), error: newer() }).set('c', { at: at(9) }).set('d', { at: at(10), error: newer() }).set('e', { at: at(11) });

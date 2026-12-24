@@ -21,6 +21,7 @@ describe('SyncState', () => {
 			lastSyncCompletedAt: 0,
 			emptySource: null,
 			stuck: [],
+			latePhotos: [],
 		});
 	});
 

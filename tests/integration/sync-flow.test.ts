@@ -1,4 +1,5 @@
 import { TFile } from 'obsidian';
+import { diskSize } from '../disk-size';
 import { SyncEngine } from '@/sync/sync-engine';
 import { SyncState } from '@/sync/sync-state';
 import { ErrorHandler } from '@/errors/error-handler';
@@ -55,6 +56,7 @@ const mockVault = {
 	adapter: {
 		read: jest.fn().mockResolvedValue(''),
 		write: jest.fn().mockResolvedValue(undefined),
+		stat: () => diskSize(mockVault.createBinary)(),
 	},
 };
 
@@ -63,6 +65,8 @@ const mockVault = {
 function makeApp(vault: unknown, frontmatter = new Map<string, Record<string, unknown>>()): any {
 	return {
 		vault,
+		loadLocalStorage: () => null,
+		saveLocalStorage: () => undefined,
 		internalPlugins: { getPluginById: () => null },
 		metadataCache: { getFileCache: (f: { path: string }) => ({ frontmatter: frontmatter.get(f.path) }) },
 		fileManager: {
@@ -154,11 +158,12 @@ describe('SyncEngine integration', () => {
 		expect(syncState.status).toBe('synced');
 	});
 
-	it('imports old scans without an image path as text', async () => {
+	it('imports a scan that names no photo as text', async () => {
 		jest.useFakeTimers();
 		const refNoImage: ScanReference = { id: 'no-image', jsonPath: '/path.json', imagePath: '' };
 		backend = createMockBackend([refNoImage]);
 		(backend.fetchImage as jest.Mock).mockResolvedValue(null);
+		(backend.fetchScan as jest.Mock).mockResolvedValue({ ...validScanFile, imageFileName: '' });
 		engine = new SyncEngine(
 			backend,
 			makeApp(mockVault),
@@ -189,7 +194,7 @@ describe('SyncEngine integration', () => {
 	});
 });
 
-it('holds the Drive cursor below a fresh missing companion then imports it after grace', async () => {
+it('holds the Drive cursor below a scan that names no photo, then imports it after its wait', async () => {
 	jest.useFakeTimers();
 	jest.setSystemTime(new Date('2026-10-03T12:00:00Z'));
 	const refs = [
@@ -199,7 +204,7 @@ it('holds the Drive cursor below a fresh missing companion then imports it after
 	const backend = createMockBackend(refs);
 	backend.fetchScan = jest
 		.fn()
-		.mockResolvedValue({ ...validScanFile, createdAt: new Date().toISOString() });
+		.mockResolvedValue({ ...validScanFile, imageFileName: '', createdAt: new Date().toISOString() });
 	backend.fetchImage = jest
 		.fn()
 		.mockImplementation(async (ref) => (ref.imagePath ? new ArrayBuffer(4) : null));
@@ -250,6 +255,7 @@ it('goes on waiting for a photo when a look into the source fails, less and less
 	jest.useFakeTimers();
 	const backend=createMockBackend();
 	(backend.fetchImage as jest.Mock).mockResolvedValue(null);
+	(backend.fetchScan as jest.Mock).mockResolvedValue({ ...validScanFile, imageFileName: '' });
 	const state=new SyncState('');
 	const engine=new SyncEngine(backend,makeApp(mockVault),noteConfig,new ErrorHandler(state),state);
 	try {
@@ -259,7 +265,7 @@ it('goes on waiting for a photo when a look into the source fails, less and less
 		expect(state.status).toBe('error');
 		expect(backend.markSyncedCalls).toHaveLength(0);
 		(backend.discoverUnsynced as jest.Mock).mockResolvedValue([{ id: '2026-04-12-143000', jsonPath: 'j', imagePath: '' }]);
-		await jest.advanceTimersByTimeAsync(10_000);
+		await jest.advanceTimersByTimeAsync(40_000);
 		expect(backend.markSyncedCalls).toHaveLength(1);
 	}finally{engine.stop();jest.useRealTimers();}
 });

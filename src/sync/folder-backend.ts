@@ -14,6 +14,8 @@ import { errorMessage } from '@/utils/error-message';
 import { isExistingDirectory } from '@/utils/fs';
 
 const DEBOUNCE_MS = 500;
+// A photo that changed more recently than this may still be growing.
+const PHOTO_QUIET_MS = 400;
 // How often a running folder backend checks that its folder is still there, and
 // whether a missing one (deleted, renamed, drive unplugged) has come back.
 export const FOLDER_CHECK_MS = 5000;
@@ -285,18 +287,6 @@ export class FolderBackend implements SyncBackend {
 		}
 	}
 
-	async findScans(ids: string[]): Promise<ScanReference[]> {
-		const names = new Set((await this.listFolder()).map(materializedName));
-		return ids.filter((id) => names.has(`${id}.json`)).map((id) => {
-			const photo = imageFileNameFor({ imageFileName: '' }, { jsonFileName: `${id}.json`, availableFileNames: [...names] });
-			return {
-				id,
-				jsonPath: path.join(this.folderPath, `${id}.json`),
-				imagePath: photo ? path.join(this.folderPath, photo) : '',
-			};
-		});
-	}
-
 	private async listFolder(): Promise<string[]> {
 		try {
 			return await fs.promises.readdir(this.folderPath);
@@ -369,8 +359,7 @@ export class FolderBackend implements SyncBackend {
 					availableFileNames,
 				});
 
-				// JSON owns the text. Keep orphaned scans discoverable; the engine
-				// gives new uploads time to finish before importing without a photo.
+				// Listed without a photo too: the engine waits for it.
 				const imagePath = candidate ? path.join(this.folderPath, candidate) : '';
 
 				refs.push({
@@ -485,7 +474,15 @@ export class FolderBackend implements SyncBackend {
 			return null;
 		}
 		try {
+			const stat = (): Promise<fs.Stats | null> => fs.promises.lstat(ref.imagePath).catch(() => null);
+			const before = await stat();
+			if (before && Math.abs(Date.now() - before.mtimeMs) < PHOTO_QUIET_MS) {
+				await new Promise((resolve) => window.setTimeout(resolve, PHOTO_QUIET_MS));
+			}
 			const buffer = await this.readScanFile(ref.imagePath, MAX_SCAN_IMAGE_BYTES);
+			const after = await stat();
+			// Someone is still writing it, so this is not all of it.
+			if (after?.size !== buffer.byteLength || (before && before.mtimeMs !== after.mtimeMs)) {return null;}
 			return buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
 		} catch (err) {
 			if (isSyncError(err) && err.type === 'scan_missing') {

@@ -6,7 +6,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as obsidian from 'obsidian';
 import { FolderBackend } from '@/sync/folder-backend';
-import { SyncEngine } from '@/sync/sync-engine';
+import { LOOK_AFTER_MS, SyncEngine } from '@/sync/sync-engine';
 import { SyncState } from '@/sync/sync-state';
 import { ErrorHandler } from '@/errors/error-handler';
 import { STRINGS } from '@/utils/strings';
@@ -150,25 +150,34 @@ it.each([
 	expect(vault.text.get(NOTE)).toContain('# <% tp.x %>');
 });
 
-it('a note Templater was asked to fill in later is left alone meanwhile, by a late photo too', async () => {
+it('a note Templater was asked to fill in later is left alone meanwhile', async () => {
 	const pending = templater();
 	scans('a');
-	start('# Day', { ...config, downloadImages: true });
+	start('# Day');
 	await run();
-	await wait(70_000);
-	expect(vault.frontmatter(NOTE)).toMatchObject({ 'papersync-missing-photos': ['a'] });
 	pending.add(NOTE);
-	fs.writeFileSync(path.join(dir, 'a.jpg'), 'photo');
 	scans('b');
 	const before = vault.text.get(NOTE);
 	await run();
 	await wait(10_000);
 	expect(vault.text.get(NOTE)).toBe(before);
-	expect(vault.binary.size).toBe(0);
 	pending.clear();
 	await wait(100_000);
+	expect([textOf('a'), textOf('b')]).toEqual([1, 1]);
+});
+
+it('a scan with a photo waits with its photo saved once, and goes in whole', async () => {
+	templater({ question: true });
+	scans('a');
+	fs.writeFileSync(path.join(dir, 'a.jpg'), 'photo');
+	start('<% await tp.system.prompt("Mood") %>', { ...config, downloadImages: true });
+	await run();
+	await wait(100_000);
+	expect(textOf('a')).toBe(0);
+	answer();
+	await wait(300_000);
 	expect(vault.text.get(NOTE)).toContain('Text of a\n\n![[Attachments/papersync-a.jpg]]\n');
-	expect(textOf('b')).toBe(1);
+	expect([...vault.binary.keys()]).toEqual(['Attachments/papersync-a.jpg']);
 });
 
 it('a Templater that starts late because Obsidian stalled is still waited for', async () => {
@@ -245,21 +254,16 @@ it('a note that was deleted while its question was open is made anew', async () 
 	expect(textOf('a')).toBe(1);
 });
 
-it.each([false, true])('a note the user moved later does not take the next scans of the day (late photo in between: %s)', async (photo) => {
+it('a note the user moved later does not take the next scans of the day', async () => {
 	templater();
 	scans('a');
-	start('# Day', { ...config, downloadImages: true });
+	start('# Day');
 	await run();
-	await wait(70_000);
+	await wait(LOOK_AFTER_MS);
 	vault.rename(NOTE, 'Archive/Meeting.md');
-	if (photo) {
-		fs.writeFileSync(path.join(dir, 'a.jpg'), 'photo');
-		await run();
-		expect(vault.text.get('Archive/Meeting.md')).toContain('![[');
-	}
 	scans('b');
 	await run();
-	await wait(70_000);
+	await wait(LOOK_AFTER_MS);
 	expect(vault.text.get('Archive/Meeting.md')).not.toContain('Text of b');
 	expect(textOf('b')).toBe(1);
 });

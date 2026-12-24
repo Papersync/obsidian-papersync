@@ -132,9 +132,9 @@ describe('Drive OAuth + sync against fake Google', function () {
 	// starts NO sync — then the seam is re-injected and sync restarted under it.
 	// Without the parking, the auto-started poll would race off toward real Google
 	// (egress, plus a real invalid_grant that would clear the seeded token).
-	async function reloadPlugin(): Promise<void> {
+	async function reloadPlugin(seams: Record<string, unknown> = {}): Promise<void> {
 		await switchToMainWindow();
-		await browser.execute(async (overrides: Record<string, string>) => {
+		await browser.execute(async (overrides: Record<string, string>, extra: Record<string, unknown>) => {
 			const appPlugins = (window as unknown as { app: { plugins: {
 				plugins: Record<string, unknown>;
 				disablePlugin: (id: string) => Promise<void>;
@@ -164,11 +164,10 @@ describe('Drive OAuth + sync against fake Google', function () {
 				window.clearTimeout(plugin.firstRunTimeout);
 				plugin.firstRunTimeout = null;
 			}
-			plugin.settings.endpointOverrides = overrides;
-			plugin.settings.setupComplete = true;
+			Object.assign(plugin.settings, extra, { endpointOverrides: overrides, setupComplete: true });
 			await plugin.saveSettings();
 			await plugin.startSync();
-		}, fake.endpointOverrides);
+		}, fake.endpointOverrides, seams);
 		await waitForPlugin();
 	}
 
@@ -800,6 +799,44 @@ describe('Drive OAuth + sync against fake Google', function () {
 		});
 		// Nothing that a note already has was downloaded for it.
 		expect(fake.downloadsOf(good.jsonId)).toHaveLength(goodDownloads);
+	});
+
+	it('a scan whose photo is not uploaded yet waits, does not stop newer ones, and is found after a restart', async function () {
+		await seedConnectedState();
+		await setSettings({ lastSyncTimestamp: '' });
+		await reloadPlugin({ companionGraceOverrideMs: 1500 });
+		const stamp = isoStamp();
+		const [waiting, never, newer] = [`drive-waits-${stamp}`, `drive-never-${stamp}`, `drive-after-${stamp}`];
+		const at = (minutes: number): string => new Date(Date.now() + minutes * 60_000).toISOString();
+		const first = fake.seedScan(waiting, scanBody(waiting, `# ${waiting}`), null, at(10));
+		const second = fake.seedScan(never, scanBody(never, `# ${never}`), null, at(11));
+		fake.seedScan(newer, scanBody(newer, `# ${newer}`), MINIMAL_JPEG, at(12));
+
+		await triggerSyncNow();
+		await browser.waitUntil(async () => (await readNotes(TARGET_FOLDER)).includes(`# ${newer}`), { timeout: 15000, interval: 250, timeoutMsg: 'the newer scan never imported' });
+		await browser.waitUntil(async () => (await noticesContaining('2 scans are waiting for their photos')) >= 1, { timeout: 15000, interval: 250, timeoutMsg: 'nothing was said about the late photos' });
+		for (let i = 0; i < 3; i++) { await triggerSyncNow(); await browser.pause(700); }
+		expect(await readNotes(TARGET_FOLDER)).not.toContain(`# ${waiting}`);
+		expect([first, second].map(({ jsonId }) => fake.downloadsOf(jsonId).length)).toEqual([1, 1]);
+		expect((fake.fileJson(first.jsonId) as Record<string, unknown>).synced).toBe(false);
+		expect(String((await savedSettings()).lastSyncTimestamp) < at(9)).toBe(true);
+
+		await reloadPlugin({ companionGraceOverrideMs: 1500 });
+		fake.addPhoto(waiting, MINIMAL_JPEG);
+		await triggerSyncNow();
+		await browser.waitUntil(async () => (await readNotes(TARGET_FOLDER)).includes(`![[${TARGET_FOLDER}/attachments/papersync-${waiting}.jpg]]`), {
+			timeout: 15000, interval: 250, timeoutMsg: 'the scan never came with its photo',
+		});
+		expect(await readNotes(TARGET_FOLDER)).not.toContain(`# ${never}`);
+
+		await openPluginSettings();
+		await browser.waitUntil(async () => browser.execute((file: string) => Array.from(document.querySelectorAll<HTMLElement>('.papersync-open-scans')).some((r) => r.offsetParent !== null && r.innerText.includes(file)), `${never}.json`), {
+			timeout: 15000, interval: 250, timeoutMsg: 'Settings never listed the scan without its photo',
+		});
+		await clickButtonWhenPresent('Add without photo');
+		await browser.waitUntil(async () => (await readNotes(TARGET_FOLDER)).includes(`# ${never}`), { timeout: 15000, interval: 250, timeoutMsg: 'the button never added the text' });
+		expect(await readNotes(TARGET_FOLDER)).not.toContain(`papersync-${never}.jpg`);
+		await closeSettings();
 	});
 
 	it('names the connected account, and says when it holds no Papersync folder', async function () {

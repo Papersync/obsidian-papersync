@@ -37,8 +37,9 @@ const SAVE_RETRY_MS = 10_000;
 const FILE_CHECKS = 360;
 
 // "Synced" only when nothing is left out.
-function doneText({ stuck, pendingCount }: SyncStateSnapshot): string {
+function doneText({ stuck, latePhotos, pendingCount }: SyncStateSnapshot): string {
 	if (stuck.length > 0) {return STRINGS.STATUS_STUCK(stuck.length);}
+	if (latePhotos.length > 0 && latePhotos.length === pendingCount) {return STRINGS.STATUS_WAITING_FOR_PHOTO(pendingCount);}
 	return pendingCount > 0 ? STRINGS.STATUS_WAITING(pendingCount) : STRINGS.STATUS_SYNCED;
 }
 

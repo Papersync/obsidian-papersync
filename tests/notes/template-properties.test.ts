@@ -15,10 +15,9 @@ const base: NoteCreatorConfig = {
 const scan = (markdown: string, title?: string): ScanFile =>
 	({ version: '1', createdAt: '2026-12-23T14:30:00.000Z', markdown, confidence: 90, provider: 'p', model: 'm', title, imageFileName: 'x.jpg' }) as ScanFile;
 
-async function add(vault: FakeVault, templateString: string, markdown: string, title?: string, image: ArrayBuffer | null = null, downloadImages = false): Promise<NoteCreator> {
-	const creator = new NoteCreator(vault.app, vault.app.vault, { ...base, templateString, downloadImages });
+async function add(vault: FakeVault, templateString: string, markdown: string, title?: string, image: ArrayBuffer | null = null): Promise<void> {
+	const creator = new NoteCreator(vault.app, vault.app.vault, { ...base, templateString });
 	await creator.createOrAppend(scan(markdown, title), image, 's');
-	return creator;
 }
 const body = (vault: FakeVault): string => {
 	const text = vault.text.get(NOTE)!;
@@ -87,31 +86,12 @@ describe('a property that names the photo', () => {
 
 	it('is there with the photo, and not without', async () => {
 		const vault = new FakeVault();
-		await add(vault, template, 'Text', undefined, new ArrayBuffer(4), true);
+		await add(vault, template, 'Text', undefined, new ArrayBuffer(4));
 		expect(vault.frontmatter(NOTE)).toEqual({ cover: '[[Files/papersync-s.jpg]]', kind: 'page', 'papersync-scans': ['s'] });
 		const off = new FakeVault();
 		await add(off, template, 'Text');
 		expect(off.frontmatter(NOTE)).toEqual({ kind: 'page', 'papersync-scans': ['s'] });
 	});
-
-	it('comes with a photo that arrives late', async () => {
-		const vault = new FakeVault();
-		const creator = await add(vault, template, 'Text', undefined, null, true);
-		expect(vault.frontmatter(NOTE)).toEqual({ kind: 'page', 'papersync-scans': ['s'], 'papersync-missing-photos': ['s'] });
-		// What the user took out since stays out.
-		vault.text.set(NOTE, vault.text.get(NOTE)!.replace('kind: page\n', ''));
-		expect((await creator.addPhoto(vault.files.get(NOTE)!, scan('Text'), new ArrayBuffer(4), 's')).outcome).toBe('added');
-		expect(vault.frontmatter(NOTE)).toEqual({ cover: '[[Files/papersync-s.jpg]]', 'papersync-scans': ['s'] });
-		expect(body(vault)).toBe('Text\n\n![[Files/papersync-s.jpg]]\n');
-	});
-});
-
-it.each([undefined, 'Mine\n'])('a late photo finds a page without words under a template with properties (note before: %j)', async (before) => {
-	const vault = new FakeVault(before === undefined ? {} : { [NOTE]: before });
-	const template = '---\ntags: [scan]\ntopic: {{ps_title}}\n---\n{{ps_separator}}\n\n## {{ps_scan_time}}\n\n{{ps_markdown}}\n\n> [!abstract]- Source\n> ![[{{ps_image_file}}]]\n';
-	const creator = await add(vault, template, '', undefined, null, true);
-	expect((await creator.addPhoto(vault.files.get(NOTE)!, scan(''), new ArrayBuffer(4), 's')).outcome).toBe('added');
-	expect(body(vault)).toContain('> [!abstract]- Source\n> ![[Files/papersync-s.jpg]]\n');
 });
 
 it('a value without anything to fill in is kept as it is', () => {

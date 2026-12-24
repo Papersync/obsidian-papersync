@@ -63,9 +63,9 @@ describe('FolderBackend size limits', () => {
 	it('reads files at the limit', async () => {
 		const imagePath = path.join(dir, 'a.jpg');
 		fs.writeFileSync(imagePath, 'jpg');
-		fakeSize(imagePath, MAX_SCAN_IMAGE_BYTES);
+		fs.truncateSync(imagePath, MAX_SCAN_IMAGE_BYTES);
 		const backend = new FolderBackend(dir);
-		await expect(backend.fetchImage({ id: 'a', jsonPath: '', imagePath })).resolves.toHaveProperty('byteLength', 3);
+		await expect(backend.fetchImage({ id: 'a', jsonPath: '', imagePath })).resolves.toHaveProperty('byteLength', MAX_SCAN_IMAGE_BYTES);
 	});
 });
 

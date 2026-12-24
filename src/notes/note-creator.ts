@@ -12,9 +12,8 @@ import { folderPattern, resolveNotePath } from '@/notes/scan-destination';
 import type { SaveTo } from '@/notes/scan-destination';
 import { dailyNoteStart, hasBody } from '@/notes/daily-template';
 import { BusyNotes } from '@/notes/busy-notes';
-import { comparable, placePhoto, renderWithoutPhoto } from '@/notes/photo-placement';
-import type { TextOnlyEntry } from '@/notes/photo-placement';
-import { MISSING_PHOTOS_PROPERTY, SCANS_PROPERTY, addMissingProperties, addToProperty, frontmatterLists, listedIds, noteProperties, removeFromProperty } from '@/notes/scan-records';
+import { renderWithoutPhoto } from '@/notes/without-photo';
+import { SCANS_PROPERTY, addMissingProperties, addScan, listedIds, listsScan, noteProperties } from '@/notes/scan-records';
 import { ensureFolderExists } from '@/utils/vault';
 import { logger } from '@/utils/logger';
 import { STRINGS } from '@/utils/strings';
@@ -57,6 +56,17 @@ function holdsLines(content: string, text: string): boolean {
 	return `\n${content}\n`.includes(`\n${text.trim()}\n`);
 }
 
+// Ticking a task is what people do with a scanned list, so a task counts as the same
+// line whatever its box holds, with or without the date the Tasks plugin adds.
+const TASK_BOX = /^((?:[ \t]*>)*[ \t]*(?:[-*+]|\d+[.)])[ \t]+\[).(?=\])/;
+const TASK_DONE_DATE = / ✅ \d{4}-\d{2}-\d{2}$/;
+
+// The line without what ticking its task changes. Below an open divider "---" is written as "***".
+function comparable(line: string): string {
+	if (/^(?:---|\*\*\*)[ \t]*$/.test(line)) {return '---';}
+	return line.replace(TASK_BOX, '$1 ').replace(TASK_DONE_DATE, '');
+}
+
 // Whether more than half of a scan's own lines are in the note, tasks ticked or not.
 function holdsMostOf(content: string, markdown: string): boolean {
 	const inNote = new Set(content.split('\n').map(comparable));
@@ -85,14 +95,8 @@ export interface ImportedNote {
 	note: TFile;
 	// False when the note already held this scan, so nothing was written.
 	added: boolean;
-}
-
-export interface AddedPhoto {
-	// 'unclear': the photo is saved, but where it belongs in the note is not certain.
-	// 'saved': the template shows no photo, so having the file is all there is to do.
-	// 'settled': the note no longer asks for this photo, nothing was done.
-	outcome: 'added' | 'unclear' | 'saved' | 'settled';
-	imageName: string;
+	// Where its photo was saved, when it was.
+	photo?: string;
 }
 
 export class NoteCreator {
@@ -112,13 +116,18 @@ export class NoteCreator {
 	}
 
 	/**
+	 * Nothing is written into a note, and no note is made, before the photo is in the vault.
+	 *
+	 * `photo`: its bytes, the vault path of one that is saved already, or null for a scan
+	 * that goes in without one: photos are not saved, the file names none, or the user said so.
+	 *
 	 * `again`: the scan was written a moment ago and its name is gone from the vault. Its
 	 * text can still be there, in a note whose properties can't be written or had the name
 	 * taken out: then nothing is added.
 	 */
 	async createOrAppend(
 		scanFile: ScanFile,
-		imageData: ArrayBuffer | null,
+		photo: ArrayBuffer | string | null,
 		scanId: string,
 		again = false
 	): Promise<ImportedNote> {
@@ -131,28 +140,9 @@ export class NoteCreator {
 		// The daily note (folder and format read live) or the custom folder and file.
 		const notePath = resolveNotePath(createdDate, config, dailyConfig);
 
-		// Ensure the FULL parent path: the file name itself can contain '/' (e.g. a
-		// `YYYY/MM/DD` daily format), and vault.create does not create missing parents.
-		const parentFolder = notePath.includes('/') ? notePath.slice(0, notePath.lastIndexOf('/')) : '';
-		if (parentFolder) {
-			await ensureFolderExists(this.vault, parentFolder);
-		}
-
-		let file = this.vault.getAbstractFileByPath(notePath) ?? this.busyNotes.movedFrom(notePath);
-		if (file === null) {
-			// A daily note that has to be created starts from the user's own template, and
-			// is a note of its own first: another plugin may fill that template in.
-			const start = await this.noteStart(notePath, createdDate, dailyConfig);
-			if (start !== '') {
-				this.busyNotes.refuseMoreQuestions(start);
-				const made = await this.vault.create(notePath, start);
-				this.busyNotes.made(made);
-				file = made;
-				logger.info(`Created daily note ${notePath} from its template`);
-			}
-		}
+		const found = this.vault.getAbstractFileByPath(notePath) ?? this.busyNotes.movedFrom(notePath);
 		// Only a file (not a folder) at this path counts as an append target.
-		const target = file instanceof TFile ? file : null;
+		let target = found instanceof TFile ? found : null;
 		if (target) {
 			await this.busyNotes.settled(target);
 			const listed: unknown = this.app.metadataCache.getFileCache(target)?.frontmatter?.[SCANS_PROPERTY];
@@ -162,18 +152,38 @@ export class NoteCreator {
 			}
 		}
 
-		// Save the scan image now that notePath is known (Obsidian's note-relative
-		// attachment mode needs it). Empty imagePath => no embed (stripped below).
+		// Obsidian's note-relative attachment mode needs the note's path. Empty imagePath =>
+		// no embed (stripped below).
 		let imagePath = '';
-		if (config.downloadImages && imageData) {
-			const attachmentsFolder = await this.resolveAttachmentsFolder(config.attachmentsFolder, scanId, target?.path ?? notePath);
-			imagePath = await saveImageToVault(this.vault, imageData, attachmentsFolder, scanId);
+		if (photo !== null) {
+			imagePath = typeof photo === 'string' ? photo : await saveImageToVault(
+				this.vault, photo, await this.resolveAttachmentsFolder(config.attachmentsFolder, scanId, target?.path ?? notePath), scanId
+			);
+		}
+
+		// Ensure the FULL parent path: the file name itself can contain '/' (e.g. a
+		// `YYYY/MM/DD` daily format), and vault.create does not create missing parents.
+		const parentFolder = notePath.includes('/') ? notePath.slice(0, notePath.lastIndexOf('/')) : '';
+		if (parentFolder) {
+			await ensureFolderExists(this.vault, parentFolder);
+		}
+		if (found === null) {
+			// A daily note that has to be created starts from the user's own template, and
+			// is a note of its own first: another plugin may fill that template in.
+			const start = await this.noteStart(notePath, createdDate, dailyConfig);
+			if (start !== '') {
+				this.busyNotes.refuseMoreQuestions(start);
+				target = await this.vault.create(notePath, start);
+				this.busyNotes.made(target);
+				logger.info(`Created daily note ${notePath} from its template`);
+				await this.busyNotes.settled(target);
+			}
 		}
 		const template = splitTemplate(config.templateString);
 		const context = (belowText: boolean, image = imagePath): TemplateContext => this.contextFor(scanFile, dailyConfig, image, belowText);
 		const render = (belowText: boolean, image = imagePath): string => {
 			const rendered = image === ''
-				? this.textOnly(template.body, context(belowText, image)).lines.join('\n')
+				? this.textOnly(template.body, context(belowText, image))
 				: renderTemplate(template.body, context(belowText, image));
 			return `${rendered.trimEnd()}\n`;
 		};
@@ -183,11 +193,7 @@ export class NoteCreator {
 			return FRONTMATTER_FENCE.test(rendered) ? `\n${rendered}` : rendered;
 		};
 		const list = async (note: TFile, content: string): Promise<void> => {
-			const photoMissing = config.downloadImages && imageData === null;
-			const properties = { ...template.properties(context(false)), ...(imagePath === '' ? {} : template.photoProperties(context(false))) };
-			const listed = noteProperties(content) !== null && await this.listScan(note, scanId, photoMissing, properties);
-			// Nothing else remembers that this photo is still to come.
-			if (!listed && photoMissing && !again) {new Notice(STRINGS.NOTICE_PHOTO_NOT_EXPECTED(note.path), 0);}
+			if (noteProperties(content) !== null) {await this.listScan(note, scanId, template.properties(context(false)));}
 		};
 
 		if (!target) {
@@ -195,7 +201,7 @@ export class NoteCreator {
 			this.writtenTo.add(created);
 			logger.info(`Created new note ${notePath} for scan ${scanId}`);
 			await list(created, '');
-			return { note: created, added: true };
+			return { note: created, added: true, photo: imagePath };
 		}
 
 		// Obsidian can have been closed after the text of this scan was written and before its
@@ -220,7 +226,7 @@ export class NoteCreator {
 			// Obsidian does not find properties behind a byte order mark, and would put new ones
 			// in front of them.
 			const content = written.replace(/^\uFEFF/, '');
-			listed = frontmatterLists(content, SCANS_PROPERTY, scanId) || hasLegacyMarker(content, scanId);
+			listed = listsScan(content, scanId) || hasLegacyMarker(content, scanId);
 			if (listed) {return written;}
 			added = !isThere(content);
 			if (!added) {return content;}
@@ -230,7 +236,7 @@ export class NoteCreator {
 		this.writtenTo.add(target);
 		if (!listed) {await list(target, content);}
 		logger.info(added ? `Appended scan ${scanId} to ${target.path}` : `Scan ${scanId} is already in ${target.path}, not appending it again`);
-		return { note: target, added };
+		return { note: target, added, photo: imagePath };
 	}
 
 	/** Whether the note lists the scan; null when its properties can't tell. */
@@ -251,50 +257,6 @@ export class NoteCreator {
 		}
 		this.reportedTemplate = unreadable;
 		return text;
-	}
-
-	/**
-	 * Adds a photo that arrived after its text was imported. It goes where the template
-	 * has it, next to that text and nowhere else. When its place is not certain, the
-	 * note's text is left alone and the photo is only saved ('unclear'). Either way the
-	 * note no longer lists it as missing.
-	 */
-	async addPhoto(file: TFile, scanFile: ScanFile, imageData: ArrayBuffer, scanId: string): Promise<AddedPhoto> {
-		const config = { ...this.config };
-		await this.busyNotes.settled(file);
-		// The cache may be behind: another computer added it, or the user took the
-		// property out.
-		if (!frontmatterLists(await this.vault.read(file), MISSING_PHOTOS_PROPERTY, scanId)) {
-			return { outcome: 'settled', imageName: '' };
-		}
-		const folder = await this.resolveAttachmentsFolder(config.attachmentsFolder, scanId, file.path);
-		const imagePath = await saveImageToVault(this.vault, imageData, folder, scanId);
-		const imageName = imagePath.slice(imagePath.lastIndexOf('/') + 1);
-
-		// The divider depends on what was above the scan when it was imported, which
-		// nobody remembers: try both.
-		const template = splitTemplate(config.templateString);
-		const daily = getDailyNotesConfig(this.app);
-		const entries = [true, false].map((below) => this.textOnly(template.body, this.contextFor(scanFile, daily, '', below)));
-		let outcome: AddedPhoto['outcome'] = 'unclear';
-		await this.vault.process(file, (content) => {
-			if (entries[0]!.photoLines.length === 0) {
-				outcome = 'saved';
-				return content;
-			}
-			// In the note already: a run that was cut short, or the user's own doing.
-			const placed = content.includes(imageName)
-				? content
-				: entries.map((entry) => placePhoto(content, entry, imagePath)).find((text) => text !== null);
-			outcome = placed === undefined ? 'unclear' : 'added';
-			return placed ?? content;
-		});
-		await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
-			addMissingProperties(frontmatter, template.photoProperties(this.contextFor(scanFile, daily, imagePath, false)));
-			removeFromProperty(frontmatter, MISSING_PHOTOS_PROPERTY, scanId);
-		});
-		logger.info(`Photo of scan ${scanId}: ${outcome} (${file.path})`);
-		return { outcome, imageName };
 	}
 
 	private contextFor(scanFile: ScanFile, daily: DailyNotesConfig, imagePath: string, belowText: boolean): TemplateContext {
@@ -326,40 +288,35 @@ export class NoteCreator {
 	}
 
 	// The scan as it reads without a photo (saving off, or none there).
-	private textOnly(template: string, context: TemplateContext): TextOnlyEntry {
-		const entry = renderWithoutPhoto(template, context);
+	private textOnly(template: string, context: TemplateContext): string {
+		const lines = renderWithoutPhoto(template, context);
 		// A template that only places the photo would import nothing for this scan
 		// and still mark it imported, so keep its text instead.
 		const textSentinel = '\u0000papersync-text\u0000';
 		const placesText = renderTemplate(template, { ...context, ps_markdown: textSentinel }).includes(textSentinel);
 		if (!placesText && context.ps_markdown.trim() !== '') {
-			if (entry.lines.length > 0) {entry.lines.push('');}
-			entry.lines.push(...neutralizeMarkdown(context.ps_markdown).split('\n'));
+			if (lines.length > 0) {lines.push('');}
+			lines.push(neutralizeMarkdown(context.ps_markdown));
 		}
-		return entry;
+		return lines.join('\n');
 	}
 
-	// Lists the scan in the note's properties, with those its template brings, and its
-	// photo as missing when only the text is in. Every other property is kept, the
-	// properties are created when absent, and an id is never listed twice. A failure (e.g. unparseable YAML) must not fail
-	// the import: the block is already written, and throwing would make the retry append
-	// it again.
+	// Lists the scan in the note's properties, with those its template brings. Every other
+	// property is kept, the properties are created when absent, and an id is never listed
+	// twice. A failure (e.g. unparseable YAML) must not fail the import: the block is
+	// already written, and throwing would make the retry append it again.
 	private async listScan(
 		file: TFile,
 		scanId: string,
-		photoMissing: boolean,
 		properties: Record<string, unknown>
-	): Promise<boolean> {
+	): Promise<void> {
 		try {
 			await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
 				addMissingProperties(frontmatter, properties);
-				addToProperty(frontmatter, SCANS_PROPERTY, scanId);
-				if (photoMissing) {addToProperty(frontmatter, MISSING_PHOTOS_PROPERTY, scanId);}
+				addScan(frontmatter, scanId);
 			});
-			return true;
 		} catch (err) {
 			logger.warn(`Could not record scan ${scanId} in ${file.path} frontmatter: ${String(err)}`);
-			return false;
 		}
 	}
 

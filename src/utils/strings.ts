@@ -18,7 +18,15 @@ const STUCK_REASONS: Record<StuckReason, string> = {
 	note_busy: 'waiting until Templater has finished the note, it is tried again by itself',
 };
 // Enough to act on; a folder full of broken files must not fill the settings.
-const MAX_STUCK_SHOWN = 5;
+const MAX_SHOWN = 5;
+
+function upToFive(lines: string[]): string[] {
+	return lines.length > MAX_SHOWN ? [...lines.slice(0, MAX_SHOWN), `and ${lines.length - MAX_SHOWN} more`] : lines;
+}
+
+function waitingForPhoto(count: number): string {
+	return count === 1 ? '1 scan is waiting for its photo' : `${count} scans are waiting for their photos`;
+}
 
 export const STRINGS = {
 	PLUGIN_NAME: 'Papersync',
@@ -26,6 +34,7 @@ export const STRINGS = {
 	STATUS_SYNCED: 'Papersync: synced',
 	STATUS_PENDING: (count: number) => `Papersync: ${count} pending`,
 	STATUS_WAITING: (count: number) => `Papersync: ${count} waiting for download`,
+	STATUS_WAITING_FOR_PHOTO: (count: number) => `Papersync: ${count} waiting for ${count === 1 ? 'a photo' : 'photos'}`,
 	STATUS_STUCK: (count: number) => `Papersync: ${count} ${count === 1 ? 'scan' : 'scans'} not imported`,
 	STATUS_ERROR: 'Papersync: error',
 	STATUS_OFFLINE: 'Papersync: offline',
@@ -40,11 +49,7 @@ export const STRINGS = {
 	// Followed by a link: the note's name, or "Open the last one".
 	NOTICE_ADDED_TO_NOTE: (scans: number) => `Papersync: added ${scans} ${scans === 1 ? 'scan' : 'scans'} to `,
 	NOTICE_ADDED_TO_NOTES: (scans: number, notes: number) => `Papersync: added ${scans} scans to ${notes} notes. `,
-	NOTICE_PHOTO_ADDED_TO_NOTE: (photos: number) => `Papersync: added ${photos === 1 ? 'a photo' : `${photos} photos`} that arrived late to `,
-	NOTICE_PHOTOS_ADDED_TO_NOTES: (photos: number, notes: number) => `Papersync: added ${photos} photos that arrived late to ${notes} notes. `,
-	NOTICE_PHOTO_NOT_PLACED: (imageName: string) => `Papersync: the photo of a scan arrived late, and it isn't clear where in the note it belongs. The note was left as it is. The photo is saved as ${imageName}, so you can add it yourself. Open `,
 	NOTICE_OPEN_LAST_NOTE: 'Open the last one',
-	NOTICE_PHOTO_NOT_EXPECTED: (path: string) => `Papersync added a scan to "${path}" before its photo had arrived. The photo can't be added later, because the properties of that note can't be read.`,
 	NOTICE_GONE_FROM_NOTE: (note: string) => `Papersync: a scan is no longer in "${note}", maybe because another plugin changed the note. It was added again once and is gone again, so it is not added any more. Its file is still in your Papersync folder.`,
 	NOTICE_NOTE_BUSY: 'Papersync: a scan waits until Templater has finished its note. It is added by itself then.',
 	NOTICE_NOTE_GONE: (name: string) => `Papersync: the note "${name}" was moved or deleted`,
@@ -57,6 +62,8 @@ export const STRINGS = {
 	NOTICE_SOURCE_EMPTY: (empty: EmptySource) => `Papersync: ${SOURCE_EMPTY[empty].replace(/^N/, 'n')}`,
 	NOTICE_NOTHING_NEW_SKIPPED: (count: number) => `Papersync: nothing new. ${count} scan ${count === 1 ? "file can't" : "files can't"} be imported. See the Papersync settings`,
 	NOTICE_WAITING_FOR_DOWNLOAD: (count: number) => `Papersync: ${count} ${count === 1 ? 'scan' : 'scans'} waiting for download`,
+	NOTICE_WAITING_FOR_PHOTO: (count: number) => `Papersync: ${waitingForPhoto(count)}`,
+	NOTICE_PHOTO_LATE: (count: number) => `Papersync: ${waitingForPhoto(count)}. See the Papersync settings`,
 	NOTICE_DOWNLOADING_OFFLOADED: 'Downloading offloaded files...',
 	NOTICE_TOKEN_EXPIRED: 'Your scans are safe. Reconnect Google Drive in settings to resume syncing.',
 	NOTICE_SCAN_UNREADABLE: "Papersync skipped a scan file it can't read. You can retry it in the Papersync settings.",
@@ -86,10 +93,13 @@ export const STRINGS = {
 	SETTINGS_CONNECT_TITLE: 'Connect your scans',
 	SETTINGS_CONNECT_DESC: 'Pick the place the Papersync app saves to. Scans already waiting there are imported as soon as you connect.',
 	SETTINGS_STUCK_TITLE: (count: number) => `${count} ${count === 1 ? 'scan' : 'scans'} could not be imported`,
-	SETTINGS_STUCK_LINES: (stuck: StuckScan[]): string[] => [
-		...stuck.slice(0, MAX_STUCK_SHOWN).map(({ fileName, reason }) => `${fileName}: ${STUCK_REASONS[reason]}`),
-		...(stuck.length > MAX_STUCK_SHOWN ? [`and ${stuck.length - MAX_STUCK_SHOWN} more`] : []),
+	SETTINGS_STUCK_LINES: (stuck: StuckScan[]): string[] => upToFive(stuck.map(({ fileName, reason }) => `${fileName}: ${STUCK_REASONS[reason]}`)),
+	SETTINGS_PHOTO_TITLE: waitingForPhoto,
+	SETTINGS_PHOTO_LINES: (ids: string[]): string[] => [
+		`${ids.length === 1 ? 'It is' : 'Each is'} added by itself when the photo arrives. If the photo never comes, you can add the text alone.`,
+		...upToFive(ids.map((id) => `${id}.json`)),
 	],
+	SETTINGS_PHOTO_BUTTON: 'Add without photo',
 	SETTINGS_WAITING: (count: number) => `${count} ${count === 1 ? 'scan' : 'scans'} waiting for download`,
 	SETTINGS_SOURCE_EMPTY: (empty: EmptySource) => SOURCE_EMPTY[empty],
 	SETTINGS_GOOGLE_DRIVE: (email: string | null) => email === null ? '✓ Google Drive' : `✓ Google Drive (${email})`,

@@ -5,6 +5,7 @@ import { NoteCreator } from '@/notes/note-creator';
 import type { NoteCreatorConfig } from '@/notes/note-creator';
 import type { SyncError, SyncErrorType } from '@/errors/sync-error';
 import { StuckScans, isForGood } from '@/sync/stuck-scans';
+import { createSyncError } from '@/errors/sync-error';
 import { ErrorHandler, isSyncError, stateMessageFor } from '@/errors/error-handler';
 import { SyncState } from '@/sync/sync-state';
 import { isOnline } from '@/utils/platform';
@@ -13,10 +14,9 @@ import { STRINGS } from '@/utils/strings';
 import { showScansAdded } from '@/ui/added-notice';
 
 import { importedScans } from '@/notes/scan-records';
-import { LatePhotos } from '@/sync/late-photos';
 import { retryPause } from '@/sync/retry-schedule';
-import { CompanionGrace, COMPANION_GRACE_MS } from '@/sync/companion-grace';
-import type { GraceOverrideSupplier } from '@/sync/companion-grace';
+import { PhotoWait } from '@/sync/photo-wait';
+import type { GraceOverrideSupplier } from '@/sync/photo-wait';
 
 const BATCH_SIZE = 10;
 // Failures that clear once the file or the network comes through: they count as
@@ -29,6 +29,10 @@ export const POLL_FAILURES_SHOWN = 3;
 // in a row that did not come, the rest of them wait for the next pass, which begins with
 // the ones not tried yet: a few that never come cannot keep the others from being tried.
 const MISSED_DOWNLOADS_PER_PASS = 3;
+
+// Which scans the user was told about because their photo is late, in Obsidian's storage
+// for this vault on this computer: a restart does not say it again.
+const TOLD_KEY = 'papersync-photo-told';
 
 // How long after writing a scan its note is looked at once more. Longer than a plugin needs
 // to start on a new note; one that is at work then is waited for.
@@ -43,6 +47,9 @@ interface Look {
 	/** On the clock that runs since the start, which nobody can set back. */
 	due: number;
 	putOff: number;
+	/** Whether it went in with a photo, and where that was saved when this import saved it. */
+	withPhoto: boolean;
+	photo?: string;
 	/** It was gone and has been written once more. */
 	again: boolean;
 }
@@ -54,7 +61,6 @@ function earlier(a: string | null, b: string | null | undefined): string | null 
 export class SyncEngine {
 	private backend: SyncBackend;
 	private noteCreator: NoteCreator;
-	private latePhotos: LatePhotos;
 	private errorHandler: ErrorHandler;
 	readonly state: SyncState;
 	// Scans whose last failure was a download or network wait, shown as
@@ -69,7 +75,7 @@ export class SyncEngine {
 	// Background Drive polls that failed in a row.
 	private pollFailures = 0;
 	// Scans this session imported or found already synced. Drive re-lists them on
-	// every poll while an older scan holds the cursor back (companion grace), so
+	// every poll while an older scan holds the cursor back (it waits for its photo), so
 	// they must not count toward the "syncing N" notice. In memory only: it never
 	// skips a fetch, the JSON's synced flag still decides what imports.
 	private syncedThisSession = new Set<string>();
@@ -87,9 +93,9 @@ export class SyncEngine {
 	private saidUnmarkable = false;
 	// How many scans were waiting for download when that was last said.
 	private saidWaiting = 0;
-	// A background retry: it must not announce "nothing new" or "offline"
-	// the user never asked about.
-	private companionGrace: CompanionGrace;
+	private readonly photoWait: PhotoWait;
+	// The user chose to have these without their photo.
+	private readonly withoutPhoto = new Set<string>();
 	// Set when the backend reports its source gone, cleared by the next pass that
 	// can only run with the source present (a discovery that succeeded). A batch
 	// already in flight when the source went away must not finish by recording
@@ -112,13 +118,13 @@ export class SyncEngine {
 		errorHandler: ErrorHandler,
 		state: SyncState,
 		// Test-only (settings.companionGraceOverrideMs, E2E-injected, never persisted
-		// across a load): a shorter companion grace so specs need not wait it out.
+		// across a load): a photo is late sooner, so specs need not wait it out.
 		graceOverride?: GraceOverrideSupplier
 	) {
-		this.companionGrace = new CompanionGrace(() => this.forceSyncNow({ quiet: true }), graceOverride);
+		// Quiet: it must not announce "nothing new" or "offline" the user never asked about.
+		this.photoWait = new PhotoWait(() => this.forceSyncNow({ quiet: true }), graceOverride);
 		this.backend = backend;
 		this.noteCreator = new NoteCreator(app, app.vault, noteConfig);
-		this.latePhotos = new LatePhotos(app, backend, this.noteCreator, () => this.active);
 		this.errorHandler = errorHandler;
 		this.state = state;
 		this.sessionCursor = state.lastSyncTimestamp;
@@ -126,7 +132,7 @@ export class SyncEngine {
 		backend.setOnScanDiscovered?.((refs) => {
 			this.sourceUnavailable = false;
 			this.pollFailures = 0;
-			return this.processBatch(refs).then(() => { void this.latePhotos.run(false); });
+			return this.processBatch(refs);
 		});
 		backend.setOnPollResult?.({
 			failed: (err) => this.handlePollFailure(err),
@@ -143,7 +149,7 @@ export class SyncEngine {
 
 	start(): void {
 		this.active = true;
-		this.companionGrace.resume();
+		this.photoWait.resume();
 		if (!this.backend.needsNetwork) {
 			this.backend.start();
 			return;
@@ -152,7 +158,7 @@ export class SyncEngine {
 		window.addEventListener('offline', this.handleOffline);
 
 		if (!isOnline()) {
-			this.companionGrace.pause();
+			this.photoWait.pause();
 			logger.info('Starting offline — will sync when connected');
 			this.state.setStatus('offline');
 			return;
@@ -168,8 +174,7 @@ export class SyncEngine {
 		this.clearLookTimer();
 		this.looks.clear();
 		this.unmarked.clear();
-		this.latePhotos.stop();
-		this.companionGrace.pause();
+		this.photoWait.pause();
 		window.removeEventListener('online', this.handleOnline);
 		window.removeEventListener('offline', this.handleOffline);
 		this.backend.stop();
@@ -194,20 +199,15 @@ export class SyncEngine {
 		}
 
 		try {
-			// First, because it can take long and a listing must not be old when it is used:
-			// what another pass did meanwhile would count as gone. And before the answer to
-			// Sync now: with a photo added, "nothing new" is wrong.
-			const answer = !await this.latePhotos.run(!quiet) && !quiet;
 			const refs = await this.backend.discoverUnsynced();
-			this.companionGrace.retain(refs.filter((ref) => !ref.imported).map((ref) => ref.id));
 			this.sourceUnavailable = false;
 			this.pollFailures = 0;
 			if (refs.length > 0) {
-				await this.processBatch(refs, answer);
+				await this.processBatch(refs, !quiet);
 			} else {
 				await this.nothingListed(refs);
 				this.state.recordSyncCompleted(0);
-				if (answer) {
+				if (!quiet) {
 					new Notice(this.nothingImportedNotice());
 				}
 			}
@@ -235,15 +235,15 @@ export class SyncEngine {
 
 		try {
 			await this.markAgain();
-			// In a note already, wherever it was written: nothing is waiting for it any more.
-			for (const { id } of refs.filter((ref) => ref.imported)) {this.companionGrace.complete(id);}
 			const open = refs.filter((ref) => !ref.imported);
 			this.forgetUnlisted(refs, open);
 			// Read once per batch so a settings edit cannot change attachment
 			// handling halfway through a scan.
 			const downloadImages = this.noteCreator.config.downloadImages;
-			// Missing companions stay eligible for text-only recovery after grace.
-			const unsyncedRefs = open.filter((ref) => !this.written.has(ref.id)).sort((a, b) => {
+			const photoMissing = (ref: ScanReference): boolean => downloadImages && ref.imagePath === '' && !this.withoutPhoto.has(ref.id);
+			// Known to wait, and nothing about them changed: not opened again.
+			const waiting = open.filter((ref) => photoMissing(ref) && this.photoWait.isUnchanged(ref));
+			const unsyncedRefs = open.filter((ref) => !this.written.has(ref.id) && !waiting.includes(ref)).sort((a, b) => {
 				// Order by createdTime so the persisted cursor can advance as a
 				// contiguous high-water mark (see earliestFailureTime below). Refs
 				// without a createdTime (folder backend) keep a stable id order, after the
@@ -256,10 +256,10 @@ export class SyncEngine {
 				return (this.missedDownloads.get(a.id) ?? 0) - (this.missedDownloads.get(b.id) ?? 0) || a.id.localeCompare(b.id);
 			});
 			let remaining = unsyncedRefs.length;
-			// Announce only scans that will do work: not a re-check of a scan already
-			// waiting for its photo, nor a re-list of one this session already synced.
+			// Announce only scans that will do work: not one without its photo, a re-check of
+			// one that waited for it, nor a re-list of one this session already synced.
 			const workCount = unsyncedRefs.filter(
-				(ref) => !this.companionGrace.has(ref.id) && !this.syncedThisSession.has(ref.id) 
+				(ref) => !photoMissing(ref) && !this.photoWait.has(ref.id) && !this.syncedThisSession.has(ref.id)
 					&& (manual || !(this.stuck.has(ref.id) || this.pendingNetwork.has(ref.id)))
 			).length;
 
@@ -297,7 +297,7 @@ export class SyncEngine {
 			// refs and the earliest failure, then advance to a contiguous high-water mark
 			// (the max success time strictly before any failure) after the loop
 			// (saveProgress).
-			let earliestFailureTime: string | null = null;
+			let earliestFailureTime = waiting.reduce<string | null>((time, ref) => earlier(time, ref.createdTime), null);
 			// Scans a note already lists are behind us without having been opened.
 			const processedTimes = refs.filter((ref) => ref.imported || this.written.has(ref.id)).flatMap((ref) => ref.createdTime ?? []);
 			let missedInARow = 0;
@@ -330,40 +330,33 @@ export class SyncEngine {
 
 							if (scanFile.synced) {
 								this.pendingNetwork.delete(ref.id);
-								this.companionGrace.complete(ref.id);
+								this.photoWait.complete(ref.id);
 								logger.info(`Scan ${ref.id} already synced, skipping`);
 								return 'skipped';
 							}
-							announce();
+							if (!photoMissing(ref)) {announce();}
 
-							const imageData = downloadImages ? await this.backend.fetchImage(ref) : null;
+							const image = downloadImages ? await this.fetchPhoto(ref) : null;
 							if (
-								downloadImages &&
-								imageData === null &&
-								this.companionGrace.defer(ref.id, {
-									windowMs: this.backend.companionGraceMs ?? COMPANION_GRACE_MS,
-									uploadedAt: ref.createdTime,
-								})
+								downloadImages && image === null && !this.withoutPhoto.has(ref.id) &&
+								// Not even a note is made for it. One that names no photo may have none.
+								this.photoWait.wait(ref, scanFile.imageFileName !== '', this.backend.photoWindowMs)
 							) {
 								this.pendingNetwork.delete(ref.id);
 								return 'waiting-image';
 							}
-							const { note, added } = await this.noteCreator.createOrAppend(scanFile, imageData, ref.id);
+							const { note, added, photo } = await this.noteCreator.createOrAppend(scanFile, image, ref.id);
 							this.written.add(ref.id);
 							// Also when the note held it already: what was seen there may be old.
-							this.looks.set(ref.id, { note, ref, due: performance.now() + LOOK_AFTER_MS, putOff: 0, again: false });
-							if (added) {
-								addedTo.push(note.path);
-								if (downloadImages && imageData === null) {this.latePhotos.importedWithoutPhoto(ref.id);}
-							}
+							this.looks.set(ref.id, { note, ref, due: performance.now() + LOOK_AFTER_MS, putOff: 0, withPhoto: image !== null, photo, again: false });
+							if (added) {addedTo.push(note.path);}
 							await this.mark(ref);
 							this.pendingNetwork.delete(ref.id);
-							this.companionGrace.complete(ref.id);
+							this.photoWait.complete(ref.id);
 							return 'synced';
 						} catch (err) {
-							// Real access/write failures use normal recovery, not a one-second
-							// expired-companion poll loop.
-							this.companionGrace.complete(ref.id);
+							// Real access/write failures use normal recovery.
+							this.photoWait.complete(ref.id);
 							// A scan deleted between discovery and fetch is not a failure —
 							// the source of truth removed it. Skip without retries or notices.
 							if (isSyncError(err) && err.type === 'scan_missing') {
@@ -435,7 +428,9 @@ export class SyncEngine {
 			}
 
 			this.saveProgress(processedTimes, earliestFailureTime);
-			this.state.setStuck(this.stuck.list);
+			const late = this.photoWait.overdue;
+			this.state.setOpen(this.stuck.list, late);
+			const saidLate = this.sayLate(late);
 
 			if (addedTo.length > 0) {
 				showScansAdded(this.app, addedTo);
@@ -444,17 +439,17 @@ export class SyncEngine {
 			if (this.sourceUnavailable) {
 				logger.info('Batch finished after the sync source went away; keeping its error');
 			} else if (this.pendingNetwork.size > 0) {
-				this.state.recordSyncCompleted(this.pendingNetwork.size + this.companionGrace.pendingCount);
+				this.state.recordSyncCompleted(this.pendingNetwork.size + this.photoWait.count);
 				// Retries run by themselves for as long as it takes: only news is said.
 				if (manual || this.pendingNetwork.size > this.saidWaiting) {
 					new Notice(STRINGS.NOTICE_WAITING_FOR_DOWNLOAD(this.pendingNetwork.size));
 				}
 			} else {
-				this.state.recordSyncCompleted(this.companionGrace.pendingCount);
+				this.state.recordSyncCompleted(this.photoWait.count);
 				// A manual Sync now that imported nothing still answers the user: scans
 				// waiting for their photo, files skipped for good in an earlier pass, or
 				// nothing new. A failure in this pass already showed its own notice.
-				if (manual && addedTo.length === 0 && failed === 0) {
+				if (manual && addedTo.length === 0 && failed === 0 && !saidLate) {
 					new Notice(this.nothingImportedNotice());
 				}
 			}
@@ -468,12 +463,28 @@ export class SyncEngine {
 	}
 
 	private nothingImportedNotice(): string {
-		if (this.companionGrace.pendingCount > 0) {
-			return STRINGS.NOTICE_WAITING_FOR_DOWNLOAD(this.companionGrace.pendingCount);
-		}
+		if (this.photoWait.count > 0) {return STRINGS.NOTICE_WAITING_FOR_PHOTO(this.photoWait.count);}
 		return this.stuck.list.length > 0
 			? STRINGS.NOTICE_NOTHING_NEW_SKIPPED(this.stuck.list.length)
 			: this.nothingNewNotice();
+	}
+
+	// Once for each scan. True when it said something.
+	private sayLate(late: string[]): boolean {
+		if (late.length === 0) {return false;}
+		const stored: unknown = this.app.loadLocalStorage(TOLD_KEY);
+		const told = Array.isArray(stored) ? stored as unknown[] : [];
+		const news = late.filter((id) => !told.includes(id));
+		if (news.length === 0) {return false;}
+		this.app.saveLocalStorage(TOLD_KEY, [...told.filter((id) => this.photoWait.has(String(id))), ...news]);
+		new Notice(STRINGS.NOTICE_PHOTO_LATE(news.length));
+		return true;
+	}
+
+	// An empty file is a photo that is still to come.
+	private async fetchPhoto(ref: ScanReference): Promise<ArrayBuffer | null> {
+		const image = await this.backend.fetchImage(ref);
+		return image === null || image.byteLength === 0 ? null : image;
 	}
 
 	private nothingNewNotice(): string {
@@ -501,7 +512,7 @@ export class SyncEngine {
 	private async nothingListed(listing: ScanListing): Promise<void> {
 		this.forgetUnlisted(listing, []);
 		this.saveProgress([], null);
-		this.state.setStuck(this.stuck.list);
+		this.state.setOpen(this.stuck.list, []);
 		await this.markAgain();
 	}
 
@@ -509,6 +520,7 @@ export class SyncEngine {
 	// waiting and is not in it was imported elsewhere or removed.
 	private forgetUnlisted(listing: ScanListing, open: ScanReference[]): void {
 		const listed = new Set(open.map((ref) => ref.id));
+		this.photoWait.retain(listed);
 		for (const waiting of [this.retryLater, this.pendingNetwork, this.missedDownloads]) {
 			for (const id of waiting.keys()) {
 				if (!listed.has(id)) {waiting.delete(id);}
@@ -578,11 +590,14 @@ export class SyncEngine {
 		}
 		logger.warn(`Scan ${scanId} is no longer in ${note.path}, writing it again`);
 		const scanFile = await this.backend.fetchScan(look.ref);
-		const imageData = this.noteCreator.config.downloadImages ? await this.backend.fetchImage(look.ref) : null;
+		// The photo is in the vault already, whatever became of it at the source.
+		const saved = look.photo !== undefined && this.app.vault.getAbstractFileByPath(look.photo) !== null ? look.photo : null;
+		const photo = look.withPhoto ? saved ?? await this.fetchPhoto(look.ref) : null;
+		if (look.withPhoto && photo === null) {throw createSyncError('folder_access', `The photo of ${scanId} is gone`, true);}
 		if (!this.active) {return null;}
-		const result = await this.noteCreator.createOrAppend(scanFile, imageData, scanId, true);
+		const result = await this.noteCreator.createOrAppend(scanFile, photo, scanId, true);
 		if (!result.added) {return null;}
-		Object.assign(look, { note: result.note, putOff: 0, again: true });
+		Object.assign(look, { note: result.note, photo: result.photo, putOff: 0, again: true });
 		return LOOK_AFTER_MS;
 	}
 
@@ -611,6 +626,12 @@ export class SyncEngine {
 		await this.forceSyncNow();
 	}
 
+	/** Add without photo in Settings: the text of every scan whose photo is late, as it is. */
+	async addWithoutPhoto(): Promise<void> {
+		for (const id of this.photoWait.overdue) {this.withoutPhoto.add(id);}
+		await this.forceSyncNow({ quiet: true });
+	}
+
 	// A background poll failed (the backend reports only while running, so never
 	// after stop()). A lost sign-in, a refused permission or another
 	// error that will not clear by itself shows at once; a network or server error
@@ -627,12 +648,11 @@ export class SyncEngine {
 	// is waiting any more, and an error from earlier polls is over.
 	private handleEmptyPoll(listing: ScanListing): void {
 		this.pollFailures = 0;
-		const waited = this.pendingNetwork.size > 0;
+		const waited = this.pendingNetwork.size + this.photoWait.count > 0;
 		void this.nothingListed(listing).then(() => this.scheduleNext());
 		if (this.state.status === 'error' || waited) {
-			this.state.recordSyncCompleted(this.companionGrace.pendingCount);
+			this.state.recordSyncCompleted(0);
 		}
-		void this.latePhotos.run(false);
 	}
 
 	private afterBatch(): void {
@@ -675,7 +695,7 @@ export class SyncEngine {
 	}
 
 	private handleOnline = (): void => {
-		this.companionGrace.resume();
+		this.photoWait.resume();
 		logger.info('Network restored — resuming sync');
 		this.state.setStatus('idle');
 		this.backend.stop();
@@ -684,7 +704,7 @@ export class SyncEngine {
 	};
 
 	private handleOffline = (): void => {
-		this.companionGrace.pause();
+		this.photoWait.pause();
 		logger.info('Network lost — pausing sync');
 		this.state.setStatus('offline');
 		this.backend.stop();

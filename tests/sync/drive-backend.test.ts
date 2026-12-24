@@ -597,11 +597,23 @@ describe('DriveBackend', () => {
 	});
 });
 
-it('waits 5 minutes from createdTime for a missing companion photo', () => {
-	expect(new DriveBackend({} as unknown as OAuthManager, 30).companionGraceMs).toBe(300_000);
+it('calls a photo late 5 minutes after createdTime', () => {
+	expect(new DriveBackend({} as unknown as OAuthManager, 30).photoWindowMs).toBe(300_000);
 });
 
 describe('Drive companion absence classification', () => {
+	it('a photo that came down incomplete is tried again, not used', async () => {
+		mockedRequestUrl.mockReset();
+		const backend = new DriveBackend(makeOAuthManager(), 30);
+		const ref = { id: 'scan', jsonPath: 'json', imagePath: 'photo', imageBytes: 8 };
+		for (const response of [{ status: 200, arrayBuffer: new ArrayBuffer(5) }, { status: 200 }]) {
+			mockedRequestUrl.mockResolvedValueOnce(response as never);
+			await expect(backend.fetchImage(ref)).rejects.toMatchObject({ type: 'network_timeout', retriable: true });
+		}
+		mockedRequestUrl.mockResolvedValueOnce({ status: 200, arrayBuffer: new ArrayBuffer(8) } as never);
+		await expect(backend.fetchImage(ref)).resolves.toHaveProperty('byteLength', 8);
+	});
+
 	it('returns null for a missing companion but preserves permission failures', async () => {
 		mockedRequestUrl.mockReset();
 		const backend = new DriveBackend(makeOAuthManager(), 30);
@@ -649,33 +661,5 @@ describe('Drive poll Retry-After', () => {
 		mockedRequestUrl.mockResolvedValueOnce({ json: { files: [] } } as never);
 		await poll();
 		expect(mockedRequestUrl).toHaveBeenCalledTimes(3);
-	});
-
-	describe('findScans', () => {
-		beforeEach(() => mockedRequestUrl.mockReset());
-
-		it('asks for the scans and their photos by name, in batches, whatever the cursor', async () => {
-			mockedRequestUrl.mockImplementation(((params: { url: string }) => {
-				const q = decodeURIComponent(new URL(params.url).searchParams.get('q')!);
-				if (q.includes('mimeType')) { return Promise.resolve({ status: 200, json: { files: [{ id: 'folder' }] } }); }
-				const files = q.includes("name = 'it\\'s 1.json'") ? [{ id: 'j1', name: "it's 1.json" }, { id: 'p1', name: "it's 1.png", size: '5' }] : [{ id: 'j2', name: 'scan-24.json' }];
-				return Promise.resolve({ status: 200, json: { files } });
-			}) as never);
-			const ids = ["it's 1", ...Array.from({ length: 24 }, (_, i) => `scan-${i + 1}`)];
-
-			const refs = await new DriveBackend(makeOAuthManager(), 30, '2026-12-01T00:00:00.000Z').findScans(ids);
-
-			expect(refs).toMatchObject([
-				{ id: "it's 1", jsonPath: 'j1', imagePath: 'p1', imageBytes: 5 },
-				{ id: 'scan-24', jsonPath: 'j2', imagePath: '' },
-			]);
-			expect(mockedRequestUrl).toHaveBeenCalledTimes(3);
-			expect(mockedRequestUrl.mock.calls.every(([p]) => !decodeURIComponent((p as { url: string }).url).includes('createdTime >'))).toBe(true);
-		});
-
-		it('finds nothing in an account without the folder', async () => {
-			mockedRequestUrl.mockResolvedValue({ status: 200, json: { files: [] } } as never);
-			await expect(new DriveBackend(makeOAuthManager(), 30).findScans(['a'])).resolves.toEqual([]);
-		});
 	});
 });

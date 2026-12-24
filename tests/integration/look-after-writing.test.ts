@@ -185,11 +185,11 @@ describe('it is made on every way out of a pass', () => {
 describe('Obsidian quits in between', () => {
 	it.each([
 		['after the text and before the name', '\n\n***\n\nText of a\n'],
-		['the same, with the photo missing meanwhile', '\n\n***\n\nText of a\n\n![[Attachments/papersync-a.jpg]]\n'],
+		['the same, with a photo', '\n\n***\n\nText of a\n\n![[Attachments/papersync-a.jpg]]\n'],
 	])('%s: in the note once, with its name', async (_name, text) => {
 		write('a');
 		if (text.includes('![[')) { fs.writeFileSync(path.join(dir, 'a.jpg'), 'photo'); }
-		start(undefined, { ...config, downloadImages: true });
+		start(undefined, { ...config, downloadImages: text.includes('![[') });
 		overwrite(`Mine${text}`);
 		await run();
 		await wait(70_000);
@@ -337,15 +337,43 @@ describe('a note whose properties cannot be read', () => {
 	});
 });
 
-it('the photo comes along when it is written again', async () => {
-	write('a');
-	fs.writeFileSync(path.join(dir, 'a.jpg'), 'photo');
-	start(new FolderBackend(dir), { ...config, downloadImages: true });
-	await run();
-	overwrite();
-	await wait(LOOK_AFTER_MS);
-	expect(vault.text.get(NOTE)).toContain('Text of a\n\n![[Attachments/papersync-a.jpg]]\n');
-	expect(vault.binary.size).toBe(1);
+describe('one with a photo comes back with it', () => {
+	const PHOTO = 'Attachments/papersync-a.jpg';
+	const source = (): string => path.join(dir, 'a.jpg');
+	beforeEach(async () => {
+		write('a');
+		fs.writeFileSync(source(), 'photo');
+		start(new FolderBackend(dir), { ...config, downloadImages: true });
+		await run();
+		overwrite();
+	});
+
+	it.each([['is still there', () => undefined], ['is gone from the folder', () => fs.rmSync(source())]])('when the photo %s: the one in the vault is used', async (_name, change) => {
+		change();
+		await wait(LOOK_AFTER_MS);
+		expect(vault.text.get(NOTE)).toContain(`Text of a\n\n![[${PHOTO}]]\n`);
+		expect([...vault.binary.keys()]).toEqual([PHOTO]);
+	});
+
+	it('when the user deleted it from the vault: it is saved again first', async () => {
+		vault.remove(PHOTO);
+		vault.binary.clear();
+		await wait(LOOK_AFTER_MS);
+		expect(vault.text.get(NOTE)).toContain(`![[${PHOTO}]]`);
+		expect(vault.binary.size).toBe(1);
+	});
+
+	it('not without it when it is nowhere, until it is back', async () => {
+		vault.remove(PHOTO);
+		vault.binary.clear();
+		fs.rmSync(source());
+		const before = vault.snapshot();
+		await wait(120_000);
+		expect(vault.snapshot()).toBe(before);
+		fs.writeFileSync(source(), 'photo');
+		await wait(300_000);
+		expect(vault.text.get(NOTE)).toContain(`![[${PHOTO}]]`);
+	});
 });
 
 describe('the mark in the scan file', () => {

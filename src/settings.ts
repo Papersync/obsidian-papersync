@@ -93,9 +93,18 @@ export interface PluginSettings {
 	// at an in-repo fake server (test/e2e/fake-google.ts).
 	endpointOverrides?: Partial<GoogleEndpoints>;
 	// Undocumented test seam, same rules as endpointOverrides (absent by default,
-	// no UI, stripped on load): a shorter missing-photo grace in ms so E2E specs
+	// no UI, stripped on load): a photo is late after this many ms, so E2E specs
 	// need not wait the production window out. Only ever shortens it.
 	companionGraceOverrideMs?: number;
+}
+
+interface OpenScansRow {
+	count(): number;
+	title(count: number): string;
+	lines(): string[];
+	ui: { setting: Setting; button: HTMLButtonElement } | null;
+	/** Whether it was last painted visible (null = not painted since Settings was hidden). */
+	shown: boolean | null;
 }
 
 const DEFAULT_TEMPLATE = `{{ps_separator}}
@@ -195,9 +204,23 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 	private shownLoss: string | null = null;
 	private previewComponent: Component | null = null;
 	private previewDebounce: number | null = null;
-	private stuckUI: { setting: Setting; retry: HTMLButtonElement } | null = null;
-	// Whether the row was last painted visible (null = not painted since it was hidden).
-	private shownStuck: boolean | null = null;
+	// The rows for scans that are not in a note: failed ones, and those whose photo is late.
+	private readonly openScans: OpenScansRow[] = [
+		{
+			count: () => this.plugin.syncState.snapshot.stuck.length,
+			title: STRINGS.SETTINGS_STUCK_TITLE,
+			lines: () => STRINGS.SETTINGS_STUCK_LINES(this.plugin.syncState.snapshot.stuck),
+			ui: null,
+			shown: null,
+		},
+		{
+			count: () => this.plugin.syncState.snapshot.latePhotos.length,
+			title: STRINGS.SETTINGS_PHOTO_TITLE,
+			lines: () => STRINGS.SETTINGS_PHOTO_LINES(this.plugin.syncState.snapshot.latePhotos),
+			ui: null,
+			shown: null,
+		},
+	];
 	private editingTemplate = false;
 	private updateWhenLeft = false;
 	// Text was typed that is not finished yet.
@@ -277,7 +300,7 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 	}
 
 	updateSyncState(): void {
-		this.paintStuckScans();
+		this.openScans.forEach((row) => this.paintOpenScans(row));
 		// The folder went missing (a sync or the backend reported it) or came back
 		// while the tab is open: swap the picker (with its missing-folder warning)
 		// and the connected row. The swap is a visibility change only
@@ -295,7 +318,7 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 		if (!this.syncButton || !this.syncDesc) {
 			return;
 		}
-		const { status, pendingCount, emptySource, stuck } = this.plugin.syncState.snapshot;
+		const { status, pendingCount, emptySource, stuck, latePhotos } = this.plugin.syncState.snapshot;
 		const isBusy = status === 'syncing';
 
 		this.setSyncBusy(isBusy);
@@ -304,8 +327,9 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 		const lastSync = lastSyncAt
 			? `Last sync ${new Date(lastSyncAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
 			: '';
-		// Not "Synced" above a list of scans that did not import.
-		const state = pendingCount > 0 ? STRINGS.SETTINGS_WAITING(pendingCount) : stuck.length > 0 ? '' : 'Synced';
+		// Not "Synced" above a list of scans that did not import, nor the same count twice.
+		const downloads = pendingCount - latePhotos.length;
+		const state = downloads > 0 ? STRINGS.SETTINGS_WAITING(downloads) : stuck.length + latePhotos.length > 0 ? '' : 'Synced';
 		const syncedText = [state, lastSync].filter((t) => t !== '').join('. ');
 		const statusText = isBusy
 			? `Syncing (${pendingCount} pending)...`
@@ -319,25 +343,47 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 		this.syncDesc.textContent = statusText;
 	}
 
-	// The list of scans that did not import, while its row is rendered. The row comes and
+	// A list of scans that did not import, while its row is rendered. The row comes and
 	// goes with the first and the last of them, which is a visibility change only.
-	private paintStuckScans(): void {
-		const ui = this.stuckUI;
-		if (!ui) {
+	private paintOpenScans(row: OpenScansRow): void {
+		if (!row.ui) {
 			return;
 		}
-		const { stuck, status } = this.plugin.syncState.snapshot;
-		ui.setting.setName(STRINGS.SETTINGS_STUCK_TITLE(stuck.length));
-		ui.setting.descEl.empty();
-		for (const line of STRINGS.SETTINGS_STUCK_LINES(stuck)) {
-			ui.setting.descEl.createDiv({ text: line });
+		const { setting, button } = row.ui;
+		setting.setName(row.title(row.count()));
+		setting.descEl.empty();
+		for (const line of row.lines()) {
+			setting.descEl.createDiv({ text: line });
 		}
-		ui.retry.disabled = status === 'syncing' || !this.plugin.syncEngine;
-		const shown = stuck.length > 0;
-		if (this.shownStuck !== null && this.shownStuck !== shown) {
-			this.shownStuck = shown;
+		button.disabled = this.plugin.syncState.snapshot.status === 'syncing' || !this.plugin.syncEngine;
+		const shown = row.count() > 0;
+		if (row.shown !== null && row.shown !== shown) {
+			row.shown = shown;
 			this.refreshDomState();
 		}
+	}
+
+	private openScansDefinition(row: OpenScansRow, name: string, aliases: string[], buttonText: string, act: () => Promise<void> | undefined) {
+		return {
+			name,
+			aliases,
+			visible: () => {
+				row.shown = row.count() > 0;
+				return this.isConnected() && row.shown;
+			},
+			render: (setting: Setting) => {
+				setting.setClass('papersync-warning-row');
+				setting.setClass('papersync-open-scans');
+				setting.addButton((button) => {
+					button.setButtonText(buttonText).onClick(asyncHandler(async () => { await act(); }));
+					row.ui = { setting, button: button.buttonEl };
+				});
+				this.paintOpenScans(row);
+				return () => {
+					row.ui = null;
+				};
+			},
+		};
 	}
 
 	private setSyncBusy(busy: boolean): void {
@@ -490,7 +536,7 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 		this.syncButton = null;
 		this.syncDesc = null;
 		this.shownLoss = null;
-		this.shownStuck = null;
+		for (const row of this.openScans) {row.shown = null;}
 		this.teardownPreview();
 		// Settings closed: whatever is in the fields now is final.
 		this.finishEdit();
@@ -948,28 +994,13 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 			},
 		});
 
-		defs.push({
-			name: 'Scans that could not be imported',
-			aliases: ['failed', 'stuck', 'error', 'retry', 'damaged'],
-			visible: () => {
-				this.shownStuck = this.plugin.syncState.snapshot.stuck.length > 0;
-				return this.isConnected() && this.shownStuck;
-			},
-			render: (setting) => {
-				setting.setClass('papersync-warning-row');
-				setting.setClass('papersync-stuck-scans');
-				setting.addButton((button) => {
-					button.setButtonText('Retry').onClick(asyncHandler(async () => {
-						await this.plugin.syncEngine?.retryStuck();
-					}));
-					this.stuckUI = { setting, retry: button.buttonEl };
-				});
-				this.paintStuckScans();
-				return () => {
-					this.stuckUI = null;
-				};
-			},
-		});
+		const [stuck, latePhotos] = this.openScans as [OpenScansRow, OpenScansRow];
+		defs.push(
+			this.openScansDefinition(stuck, 'Scans that could not be imported', ['failed', 'stuck', 'error', 'retry', 'damaged'],
+				'Retry', () => this.plugin.syncEngine?.retryStuck()),
+			this.openScansDefinition(latePhotos, 'Scans waiting for their photo', ['photo', 'missing', 'waiting', 'late'],
+				STRINGS.SETTINGS_PHOTO_BUTTON, () => this.plugin.syncEngine?.addWithoutPhoto()),
+		);
 
 		// Where scans go: the core daily note, or a custom folder and file. Render
 		// rows rather than controls: the dropdown needs a disabled option, the
@@ -1108,7 +1139,7 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 		// Everything below only means anything once a backend is chosen.
 		defs.push({
 			name: 'Save scan images',
-			desc: 'Download the original scan image into your vault. If off, remove {{ps_image_file}} from your template.',
+			desc: 'Save the photo of each scan into your vault. A scan is added once its photo has arrived. If off, only the text is added: remove {{ps_image_file}} from your template.',
 			visible: () => this.isConnected(),
 			control: { type: 'toggle', key: 'downloadImages' },
 		});

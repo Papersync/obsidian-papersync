@@ -9,10 +9,15 @@ export class FakeVault {
 	readonly files = new Map<string, TFile>();
 	readonly text = new Map<string, string>();
 	readonly binary = new Map<string, ArrayBuffer>();
+	readonly folders: string[] = [];
 	/** false: Obsidian has not read the notes yet, so the cache knows nothing. */
 	cacheReady = true;
 	/** Paths whose content was read, to prove what was not opened. */
 	readonly reads: string[] = [];
+	/** Obsidian's storage for this vault on this computer. */
+	storage: Record<string, unknown> = {};
+	/** How many bytes of a photo reach the disk (all of them when not set). */
+	diskFull: number | null = null;
 	corePlugins: Record<string, unknown> = {};
 	community: Record<string, unknown> = {};
 	/** Called with every note that is created, as Obsidian tells other plugins. */
@@ -46,6 +51,11 @@ export class FakeVault {
 		this.text.set(to, content);
 	}
 
+	/** Everything in the vault, to prove that nothing changed. */
+	snapshot(): string {
+		return JSON.stringify([[...this.files.keys()], [...this.text], [...this.binary].map(([path, data]) => [path, data.byteLength]), this.folders]);
+	}
+
 	frontmatter(path: string): Record<string, unknown> | undefined {
 		const info = getFrontMatterInfo(this.text.get(path) ?? '');
 		if (!info.exists) { return undefined; }
@@ -70,8 +80,15 @@ export class FakeVault {
 				this.onCreate(file);
 				return Promise.resolve(file);
 			},
-			createBinary: (path: string, data: ArrayBuffer) => { this.put(path, ''); this.binary.set(path, data); return Promise.resolve(); },
-			createFolder: () => Promise.resolve(),
+			createBinary: (path: string, data: ArrayBuffer) => {
+				if (this.files.has(path)) { return Promise.reject(new Error('File already exists.')); }
+				this.put(path, '');
+				this.binary.set(path, data.slice(0, this.diskFull ?? data.byteLength));
+				return Promise.resolve();
+			},
+			modifyBinary: (file: TFile, data: ArrayBuffer) => { this.binary.set(file.path, data.slice(0, this.diskFull ?? data.byteLength)); return Promise.resolve(); },
+			createFolder: (path: string) => { this.folders.push(path); return Promise.resolve(); },
+			adapter: { stat: (path: string) => Promise.resolve(this.binary.has(path) ? { size: this.binary.get(path)!.byteLength } : null) },
 			process: (file: TFile, fn: (data: string) => string) => {
 				const next = fn(this.text.get(file.path)!);
 				if (next !== this.text.get(file.path)) { file.stat.mtime = Date.now(); }
@@ -81,6 +98,8 @@ export class FakeVault {
 		};
 		return {
 			vault,
+			loadLocalStorage: (key: string) => this.storage[key] ?? null,
+			saveLocalStorage: (key: string, value: unknown) => { this.storage[key] = value; },
 			internalPlugins: { getPluginById: (id: string) => this.corePlugins[id] ?? null },
 			// Enabled for now only: such a plugin runs, and is not in the list of enabled ones.
 			plugins: { enabledPlugins: new Set(Object.keys(this.community).filter((id) => id !== 'templater-obsidian')), getPlugin: (id: string) => this.community[id] ?? null },

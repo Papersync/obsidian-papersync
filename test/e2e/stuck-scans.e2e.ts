@@ -15,7 +15,7 @@ describe('Stuck scans in Settings', function () {
 	async function row(): Promise<string | null> {
 		await focusSettingsUI();
 		return browser.execute(() => {
-			const el = document.querySelector('.papersync-stuck-scans') as HTMLElement | null;
+			const el = document.querySelector('.papersync-open-scans') as HTMLElement | null;
 			return el && el.offsetParent !== null ? el.innerText : null;
 		});
 	}

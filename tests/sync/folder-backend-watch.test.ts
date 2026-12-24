@@ -29,19 +29,38 @@ describe('FolderBackend.fetchImage', () => {
 		expect(buf.byteLength).toBe(4);
 		expect(new Uint8Array(buf)[0]).toBe(0xff);
 	});
-});
 
-describe('FolderBackend.findScans', () => {
-	it('finds imported scans again, with their photo once it is there', async () => {
-		const tmp = makeTempDir();
-		fs.writeFileSync(path.join(tmp, 'a.json'), '{"synced":true}');
-		fs.writeFileSync(path.join(tmp, '.b.json.icloud'), '');
-		fs.writeFileSync(path.join(tmp, 'a.png'), 'x');
-		await expect(new FolderBackend(tmp).findScans(['a', 'b', 'gone'])).resolves.toEqual([
-			{ id: 'a', jsonPath: path.join(tmp, 'a.json'), imagePath: path.join(tmp, 'a.png') },
-			{ id: 'b', jsonPath: path.join(tmp, 'b.json'), imagePath: '' },
-		]);
-		fs.rmSync(tmp, { recursive: true, force: true });
+	it('a photo that is still being written is not there yet', async () => {
+		const imagePath = path.join(tmp, 'scan.jpg');
+		const ref = { id: 'scan', jsonPath: '', imagePath };
+		fs.writeFileSync(imagePath, 'first half');
+		const reading = backend.fetchImage(ref);
+		await new Promise((r) => setTimeout(r, 150));
+		fs.appendFileSync(imagePath, ' and the rest');
+		await expect(reading).resolves.toBeNull();
+		await expect(backend.fetchImage(ref)).resolves.toHaveProperty('byteLength', 23);
+	});
+
+	it('a photo that comes down from the cloud only while it is asked for is used', async () => {
+		const imagePath = path.join(tmp, 'scan.jpg');
+		fs.writeFileSync(imagePath, 'photo');
+		const spy = jest.spyOn(fs.promises, 'lstat').mockRejectedValueOnce(Object.assign(new Error('gone'), { code: 'ENOENT' }));
+		await expect(backend.fetchImage({ id: 'scan', jsonPath: '', imagePath })).resolves.toHaveProperty('byteLength', 5);
+		spy.mockRestore();
+	});
+
+	it.each([['grows', (file: string) => fs.appendFileSync(file, ' more')], ['is taken away', (file: string) => fs.rmSync(file)]])('nor is one that %s while it is read', async (_name, change) => {
+		const imagePath = path.join(tmp, 'scan.jpg');
+		fs.writeFileSync(imagePath, 'first half');
+		fs.utimesSync(imagePath, 1000, 1000);
+		const readFile = fs.promises.readFile;
+		const spy = jest.spyOn(fs.promises, 'readFile').mockImplementation((async (...args: Parameters<typeof readFile>) => {
+			const read = await readFile(...args);
+			change(imagePath);
+			return read;
+		}) as never);
+		await expect(backend.fetchImage({ id: 'scan', jsonPath: '', imagePath })).resolves.toBeNull();
+		spy.mockRestore();
 	});
 });
 

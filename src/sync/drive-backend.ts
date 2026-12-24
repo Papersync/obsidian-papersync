@@ -12,7 +12,7 @@ import { errorMessage } from '@/utils/error-message';
 import { GOOGLE_SCANS_FOLDER, MAX_SCAN_IMAGE_BYTES, MAX_SCAN_JSON_BYTES } from '@/config';
 import { clampPollInterval } from '@/utils/poll-interval';
 import { resolveGoogleEndpoint } from '@/google-endpoints';
-import { DRIVE_COMPANION_GRACE_MS } from '@/sync/companion-grace';
+import { DRIVE_PHOTO_WINDOW_MS } from '@/sync/photo-wait';
 import type { GoogleEndpointsSupplier } from '@/google-endpoints';
 
 interface DriveFile {
@@ -27,8 +27,6 @@ interface DriveFile {
 // Scans per by-name companion lookup: 3 names each keeps one query well under
 // Drive's query length limit and inside a single 100-file page.
 const COMPANION_LOOKUP_BATCH = 30;
-// The same with the JSON's own name: 4 names each.
-const SCAN_LOOKUP_BATCH = 20;
 const SCANS_FOLDER_RECHECK_MS = 10 * 60 * 1000;
 
 function headerValue(headers: Record<string, string> | undefined, name: string): string | undefined {
@@ -112,8 +110,8 @@ function refFor(json: DriveFile, images: DriveFile[]): ScanReference {
 
 export class DriveBackend implements SyncBackend {
 	// JSON and photo uploads can become visible at different times or finish
-	// out of order. Wait up to 5 minutes from the JSON createdTime for its photo.
-	readonly companionGraceMs = DRIVE_COMPANION_GRACE_MS;
+	// out of order: a photo is late 5 minutes after the JSON's createdTime.
+	readonly photoWindowMs = DRIVE_PHOTO_WINDOW_MS;
 	readonly polls = true;
 	readonly needsNetwork = true;
 	private oauthManager: OAuthManager;
@@ -350,9 +348,8 @@ export class DriveBackend implements SyncBackend {
 				try {
 					imageFiles.push(...(await this.listByName(token, folderId, names)));
 				} catch (err) {
-					// Best effort: a failed lookup leaves these scans photo-less (the
-					// missing-photo grace still applies) instead of failing discovery
-					// for every scan.
+					// Best effort: a failed lookup leaves these scans waiting for their
+					// photo instead of failing discovery for every scan.
 					logger.warn(`Photo lookup by name failed: ${errorMessage(err)}`);
 				}
 			}
@@ -366,20 +363,6 @@ export class DriveBackend implements SyncBackend {
 		logger.info(`Found ${refs.length} scans, ${withImages.length} with paired images`);
 
 		return Object.assign(refs, { from });
-	}
-
-	// Files are asked for by name, whatever the cursor says: these scans were
-	// imported long ago.
-	async findScans(ids: string[]): Promise<ScanReference[]> {
-		const token = await this.oauthManager.getValidAccessToken();
-		const folderId = await this.findScansFolder(token);
-		if (!folderId) {return [];}
-		const files: DriveFile[] = [];
-		for (let i = 0; i < ids.length; i += SCAN_LOOKUP_BATCH) {
-			const names = ids.slice(i, i + SCAN_LOOKUP_BATCH).flatMap((id) => [`${id}.json`, ...companionNames(id)]);
-			files.push(...(await this.listByName(token, folderId, names)));
-		}
-		return files.filter((file) => file.name.endsWith('.json')).map((file) => refFor(file, files));
 	}
 
 	private async listByName(token: string, folderId: string, names: string[]): Promise<DriveFile[]> {
@@ -453,7 +436,11 @@ export class DriveBackend implements SyncBackend {
 			throw err;
 		}
 
-		checkSize(`${ref.id} photo`, downloadedBytes(response), MAX_SCAN_IMAGE_BYTES);
+		const bytes = downloadedBytes(response);
+		checkSize(`${ref.id} photo`, bytes, MAX_SCAN_IMAGE_BYTES);
+		if (ref.imageBytes !== undefined && bytes !== ref.imageBytes) {
+			throw createSyncError('network_timeout', `Drive sent ${bytes ?? 0} of ${ref.imageBytes} bytes of the photo of ${ref.id}`);
+		}
 		return response.arrayBuffer;
 	}
 
