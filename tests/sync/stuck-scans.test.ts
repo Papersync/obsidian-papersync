@@ -246,6 +246,10 @@ describe('a synced folder', () => {
 		await run();
 		expect(textOf('a')).toBe(1);
 		expect(state.snapshot.stuck).toEqual([]);
+		// Trying the mark again on every look is not news.
+		notices = [];
+		await run();
+		expect(notices).toEqual([]);
 		engine.stop();
 	});
 });

@@ -237,7 +237,8 @@ export class SyncEngine {
 			// Announce only scans that will do work: not a re-check of a scan already
 			// waiting for its photo, nor a re-list of one this session already synced.
 			const workCount = unsyncedRefs.filter(
-				(ref) => !this.companionGrace.has(ref.id) && !this.syncedThisSession.has(ref.id) && !this.stuck.failedForGood(ref)
+				(ref) => !this.companionGrace.has(ref.id) && !this.syncedThisSession.has(ref.id) && !this.unmarked.has(ref.id)
+					&& !this.stuck.failedForGood(ref)
 			).length;
 
 			if (remaining > 0) {this.state.setStatus('syncing', remaining);}
@@ -351,7 +352,7 @@ export class SyncEngine {
 						if (error.retriable) {
 							this.retryLater.add(ref.id);
 						}
-					}, (error) => !manual && (this.stuck.isKnown(ref, error)
+					}, (error) => !manual && (this.stuck.isKnown(ref, error) || this.unmarked.has(ref.id)
 						|| (this.pendingNetwork.has(ref.id) && NETWORK_WAIT_ERRORS.has(error.type))));
 
 					// The error handler already surfaced the failure's notice.
