@@ -11,6 +11,7 @@ import { logger } from '@/utils/logger';
 import { STRINGS } from '@/utils/strings';
 import { showScansAdded } from '@/ui/added-notice';
 
+import { importedScans } from '@/notes/scan-records';
 import { LatePhotos } from '@/sync/late-photos';
 import { CompanionGrace, COMPANION_GRACE_MS } from '@/sync/companion-grace';
 import type { GraceOverrideSupplier } from '@/sync/companion-grace';
@@ -55,6 +56,11 @@ export class SyncEngine {
 	// they must not count toward the "syncing N" notice. In memory only: it never
 	// skips a fetch, the JSON's synced flag still decides what imports.
 	private syncedThisSession = new Set<string>();
+	// Scans written into a note whose "synced" mark could not be written back yet. Their
+	// note lists them, so without this the mark would never be tried again.
+	private unmarked = new Set<string>();
+	// How many scans were waiting for download when that was last said.
+	private saidWaiting = 0;
 	// A background retry: it must not announce "nothing new" or "offline"
 	// the user never asked about.
 	private companionGrace: CompanionGrace;
@@ -98,6 +104,12 @@ export class SyncEngine {
 		backend.setOnPollResult?.({
 			failed: (err) => this.handlePollFailure(err),
 			succeeded: () => this.handleEmptyPoll(),
+		});
+		backend.setImportedScans?.(() => {
+			const imported = importedScans(app);
+			// In its note, but its file still has to be told so.
+			for (const id of this.unmarked) {imported.delete(id);}
+			return imported;
 		});
 		backend.setOnSourceEmpty?.((empty) => this.state.setEmptySource(empty));
 		backend.setOnUnavailable?.((error) => {
@@ -200,7 +212,8 @@ export class SyncEngine {
 		try {
 			// A full discovery lists every unsynced scan, so a retry entry it no longer
 			// lists was synced or removed in the meantime.
-			const listed = new Set(refs.map((ref) => ref.id));
+			const todo = refs.filter((ref) => !ref.imported);
+			const listed = new Set(todo.map((ref) => ref.id));
 			for (const id of this.retryLater) {
 				if (!listed.has(id)) {this.retryLater.delete(id);}
 			}
@@ -214,7 +227,7 @@ export class SyncEngine {
 			// handling halfway through a scan.
 			const downloadImages = this.noteCreator.config.downloadImages;
 			// Missing companions stay eligible for text-only recovery after grace.
-			const unsyncedRefs = refs.slice().sort((a, b) => {
+			const unsyncedRefs = todo.sort((a, b) => {
 				// Order by createdTime so the persisted cursor can advance as a
 				// contiguous high-water mark (see earliestFailureTime below). Refs
 				// without a createdTime (folder backend) keep a stable id order and
@@ -233,7 +246,7 @@ export class SyncEngine {
 				(ref) => !this.companionGrace.has(ref.id) && !this.syncedThisSession.has(ref.id) && !this.failedForGood(ref)
 			).length;
 
-			this.state.setStatus('syncing', remaining);
+			if (remaining > 0) {this.state.setStatus('syncing', remaining);}
 			// Said once a scan turns out to need work: on a second computer everything
 			// listed may have been imported by the first one already.
 			let announced = workCount === 0;
@@ -254,7 +267,11 @@ export class SyncEngine {
 			// refs and the earliest failure, then advance to a contiguous high-water mark
 			// (the max success time strictly before any failure) after the loop.
 			let earliestFailureTime: string | null = null;
-			const processedTimes: string[] = [];
+			// Scans a note already lists are behind us without having been opened.
+			const processedTimes = refs.filter((ref) => ref.imported).flatMap((ref) => ref.createdTime ?? []);
+			// Files still in the cloud wait up to half a minute each. When one does not
+			// come, the others will not either: they are not tried one by one.
+			let cloudUnreachable = false;
 
 			batches: for (let i = 0; i < unsyncedRefs.length; i += BATCH_SIZE) {
 				const chunk = unsyncedRefs.slice(i, i + BATCH_SIZE);
@@ -267,6 +284,12 @@ export class SyncEngine {
 					if (this.failedForGood(ref)) {
 						// Already announced; it no longer holds the cursor back.
 						if (ref.createdTime) {processedTimes.push(ref.createdTime);}
+						remaining--;
+						continue;
+					}
+					if (cloudUnreachable && ref.offloaded) {
+						this.pendingNetwork.add(ref.id);
+						this.retryLater.add(ref.id);
 						remaining--;
 						continue;
 					}
@@ -325,7 +348,7 @@ export class SyncEngine {
 								this.pendingNetwork.delete(ref.id);
 								return 'skipped';
 							}
-							announce();
+							if (!this.pendingNetwork.has(ref.id)) {announce();}
 							throw err;
 						}
 					}, (error) => {
@@ -333,11 +356,17 @@ export class SyncEngine {
 						if (error.retriable) {
 							this.retryLater.add(ref.id);
 						}
-					});
+					}, (error) => !manual && this.pendingNetwork.has(ref.id) && NETWORK_WAIT_ERRORS.has(error.type));
 
 					// The error handler already surfaced the failure's notice.
 					if (result === null) {failed++;}
 					const gaveUp = failure as SyncError | null;
+					if (gaveUp?.type === 'icloud_offloaded') {cloudUnreachable = true;}
+					if (result === null && written) {
+						this.unmarked.add(ref.id);
+					} else {
+						this.unmarked.delete(ref.id);
+					}
 					if (result === null && gaveUp && !gaveUp.retriable && PERMANENT_SCAN_ERRORS.has(gaveUp.type)) {
 						this.permanentFailures.set(ref.id, ref.revision ?? '');
 						this.pendingNetwork.delete(ref.id);
@@ -399,7 +428,10 @@ export class SyncEngine {
 				logger.info('Batch finished after the sync source went away; keeping its error');
 			} else if (this.pendingNetwork.size > 0) {
 				this.state.recordSyncCompleted(this.pendingNetwork.size + this.companionGrace.pendingCount);
-				new Notice(STRINGS.NOTICE_WAITING_FOR_DOWNLOAD(this.pendingNetwork.size));
+				// Retries run by themselves for as long as it takes: only news is said.
+				if (manual || this.pendingNetwork.size > this.saidWaiting) {
+					new Notice(STRINGS.NOTICE_WAITING_FOR_DOWNLOAD(this.pendingNetwork.size));
+				}
 			} else {
 				this.state.recordSyncCompleted(this.companionGrace.pendingCount);
 				// A manual Sync now that imported nothing still answers the user: scans
@@ -409,6 +441,7 @@ export class SyncEngine {
 					new Notice(this.nothingImportedNotice());
 				}
 			}
+			this.saidWaiting = this.pendingNetwork.size;
 			this.errorHandler.resetRetries();
 		} finally {
 			// Release the lock no matter what so a future throw can't deadlock all syncs.

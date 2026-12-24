@@ -284,7 +284,11 @@ export default class PaperSyncPlugin extends Plugin {
 			this.syncState.setStatus('error');
 		}
 
-		void this.startSync();
+		// Obsidian knows the vault's notes and their properties from here on. Earlier, a
+		// note that exists looks missing, and every scan looks new.
+		this.app.workspace.onLayoutReady(() => {
+			if (!this.unloaded) {void this.startSync();}
+		});
 	}
 
 	// data.json still holds a connection from 0.1.8 or older. It is this computer's when
@@ -460,7 +464,7 @@ export default class PaperSyncPlugin extends Plugin {
 			switch (snap.status) {
 				case 'synced':
 				case 'idle':
-					this.statusBarEl.setText(STRINGS.STATUS_SYNCED);
+					this.statusBarEl.setText(snap.pendingCount > 0 ? STRINGS.STATUS_WAITING(snap.pendingCount) : STRINGS.STATUS_SYNCED);
 					break;
 				case 'syncing':
 					this.statusBarEl.setText(STRINGS.STATUS_PENDING(snap.pendingCount));

@@ -21,6 +21,7 @@ const scan: ScanFile = {
 
 const app = {
 	vault: {
+		getMarkdownFiles: () => [],
 		getAbstractFileByPath: () => null,
 		create: jest.fn().mockResolvedValue({ path: 'P/note.md' }),
 		createBinary: jest.fn().mockResolvedValue(undefined),

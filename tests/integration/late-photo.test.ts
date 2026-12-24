@@ -21,6 +21,10 @@ const config = {
 	downloadImages: true,
 };
 
+// Lets the real file system answer while the clock is faked.
+const realTimeout = setTimeout;
+const realTick = (): Promise<void> => new Promise((resolve) => realTimeout(resolve, 5));
+
 let dir: string;
 let vault: FakeVault;
 let notices: string[];
@@ -47,7 +51,7 @@ async function importText(engine: SyncEngine): Promise<void> {
 }
 
 beforeEach(() => {
-	jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] });
+	jest.useFakeTimers();
 	dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papersync-late-'));
 	vault = new FakeVault({ 'Other.md': 'No properties here' });
 	notices = [];
@@ -252,7 +256,7 @@ describe('two computers', () => {
 		const b = computer();
 		await b.forceSyncNow({ quiet: true });
 		await jest.advanceTimersByTimeAsync(OTHER_COMPUTER_WAIT_MS);
-		for (let i = 0; i < 50 && !vault.text.get(NOTE)!.includes('![['); i++) { await new Promise(setImmediate); }
+		for (let i = 0; i < 50 && !vault.text.get(NOTE)!.includes('![['); i++) { await realTick(); }
 		expect(vault.text.get(NOTE)).toContain('![[');
 	});
 

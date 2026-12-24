@@ -38,6 +38,6 @@ Full process and recovery: [RELEASING.md](RELEASING.md).
 - **Two homes for settings** (`settings-store.ts`): `data.json` travels with the vault and holds only what the user chose for their notes; the connection and the sync cursor stay on the computer (`app.saveLocalStorage`). `saveSettings()` writes only values changed here, so it never undoes an edit made on another computer. An import never writes `data.json`
 - **SyncBackend interface:** Both `DriveBackend` and `FolderBackend` implement `discoverUnsynced`, `fetchScan`, `fetchImage`, `markSynced`, `start`, `stop`
 - **Desktop only:** `isDesktopOnly: true` — no mobile support
-- **No local DB:** Sync state lives in cloud (ScanFile `synced` field) and vault (note presence)
+- **No local DB, the note is the record:** what the plugin knows about a scan is in the note's properties (`notes/scan-records.ts`): `papersync-scans` (imported, so its file is never opened again) and `papersync-missing-photos` (text only so far). Read from the metadata cache. A scan no note lists is unknown, and its own file (`synced`) decides. Never keep a separate list of finished scans
 - **Sync location detection:** `detectSyncLocations()` in `utils/platform.ts` — probes iCloud, Dropbox, OneDrive, Syncthing (Obsidian Sync is deliberately excluded: the mobile app cannot deliver scans into it)
 - **Equal-weight UX invariant:** Settings tab shows all detected sync locations at equal visual weight — no pre-selection, no "recommended" badge

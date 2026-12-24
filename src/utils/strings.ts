@@ -11,6 +11,7 @@ export const STRINGS = {
 
 	STATUS_SYNCED: 'Papersync: synced',
 	STATUS_PENDING: (count: number) => `Papersync: ${count} pending`,
+	STATUS_WAITING: (count: number) => `Papersync: ${count} waiting for download`,
 	STATUS_ERROR: 'Papersync: error',
 	STATUS_OFFLINE: 'Papersync: offline',
 
@@ -65,6 +66,7 @@ export const STRINGS = {
 
 	SETTINGS_CONNECT_TITLE: 'Connect your scans',
 	SETTINGS_CONNECT_DESC: 'Pick the place the Papersync app saves to. Scans already waiting there are imported as soon as you connect.',
+	SETTINGS_WAITING: (count: number) => `${count} ${count === 1 ? 'scan' : 'scans'} waiting for download`,
 	SETTINGS_SOURCE_EMPTY: (empty: EmptySource) => SOURCE_EMPTY[empty],
 	SETTINGS_GOOGLE_DRIVE: (email: string | null) => email === null ? '✓ Google Drive' : `✓ Google Drive (${email})`,
 	SETTINGS_NEW_COMPUTER_TITLE: 'Connect this computer',

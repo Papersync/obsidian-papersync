@@ -55,9 +55,11 @@ export function deviceStorage(values: Record<string, unknown> = {}): {
 	loadLocalStorage: (key: string) => unknown;
 	saveLocalStorage: (key: string, value: unknown) => void;
 	device: Record<string, unknown>;
+	workspace: { onLayoutReady: (callback: () => void) => void };
 } {
 	return {
 		device: values,
+		workspace: { onLayoutReady: (callback) => callback() },
 		loadLocalStorage: (key) => (values[key] === undefined ? null : JSON.parse(JSON.stringify(values[key]))),
 		saveLocalStorage: (key, value) => {
 			if (value) { values[key] = JSON.parse(JSON.stringify(value)); } else { delete values[key]; }

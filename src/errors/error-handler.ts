@@ -54,7 +54,9 @@ export class ErrorHandler {
 	async handleWithRetry<T>(
 		scanId: string,
 		operation: () => Promise<T>,
-		onGiveUp?: (error: SyncError) => void
+		onGiveUp?: (error: SyncError) => void,
+		// Already told: the same failure again is not worth another notice.
+		isKnown?: (error: SyncError) => boolean
 	): Promise<T | null> {
 		const retryCount = this.retryCountMap.get(scanId) ?? 0;
 
@@ -73,10 +75,14 @@ export class ErrorHandler {
 				const source = syncError.retryAfterMs ? 'header' : 'default';
 				logger.warn(`Retry ${retryCount + 1}/${MAX_RETRIES} for ${scanId} after ${delay}ms (source=${source}): ${syncError.message}`);
 				await sleep(delay);
-				return this.handleWithRetry(scanId, operation, onGiveUp);
+				return this.handleWithRetry(scanId, operation, onGiveUp, isKnown);
 			}
 
-			this.surface(syncError, scanId);
+			if (isKnown?.(syncError)) {
+				logger.warn(`Still failing, ${scanId}: ${syncError.message}`);
+			} else {
+				this.surface(syncError, scanId);
+			}
 			onGiveUp?.(syncError);
 			this.retryCountMap.delete(scanId);
 			return null;

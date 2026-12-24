@@ -63,4 +63,10 @@ describe('STRINGS template functions', () => {
 	it('names the folder a second computer cannot find', () => {
 		expect(STRINGS.SETTINGS_NEW_COMPUTER_FOLDER_DESC('Papersync')).toContain('the folder "Papersync" on this computer');
 	});
+
+	it('counts what still has to be downloaded', () => {
+		expect(STRINGS.STATUS_WAITING(3)).toBe('Papersync: 3 waiting for download');
+		expect(STRINGS.SETTINGS_WAITING(1)).toBe('1 scan waiting for download');
+		expect(STRINGS.SETTINGS_WAITING(2)).toBe('2 scans waiting for download');
+	});
 });

@@ -14,6 +14,11 @@ export interface ScanReference {
 	// file is refused before it is downloaded.
 	jsonBytes?: number;
 	imageBytes?: number;
+	// A note in the vault lists this scan: nothing to open or download. Backends
+	// without a cursor leave such scans out of a discovery altogether.
+	imported?: boolean;
+	// Its file is not on this computer yet, so nothing is known about it.
+	offloaded?: boolean;
 }
 
 // Why a connected place holds no scans at all, as opposed to nothing new: usually
@@ -46,6 +51,8 @@ export interface SyncBackend {
 	// that found scans is reported through setOnScanDiscovered instead of succeeded.
 	// A folder reports no failures here: it has setOnUnavailable.
 	setOnPollResult?(callbacks: { failed: (err: unknown) => void; succeeded: () => void }): void;
+	// The scans the vault's notes list, asked for once per discovery.
+	setImportedScans?(read: () => ReadonlySet<string>): void;
 	// Every discovery says whether the place it looked in holds any scan (null = it
 	// does, or it has before).
 	setOnSourceEmpty?(callback: (empty: EmptySource | null) => void): void;

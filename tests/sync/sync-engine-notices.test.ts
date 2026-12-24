@@ -25,6 +25,7 @@ const scan = (id: string, synced = false): ScanFile =>
 
 const app = {
 	vault: {
+		getMarkdownFiles: () => [],
 		getAbstractFileByPath: () => null,
 		create: () => Promise.resolve({ path: 'P/note.md' }),
 		createBinary: () => Promise.resolve(),

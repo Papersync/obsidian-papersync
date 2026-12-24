@@ -47,6 +47,7 @@ function createMockBackend(scans: ScanReference[] = [scanRef]): SyncBackend & {
 }
 
 const mockVault = {
+	getMarkdownFiles: () => [],
 	getAbstractFileByPath: jest.fn().mockReturnValue(null),
 	create: jest.fn().mockResolvedValue(Object.assign(new TFile(), { path: 'PaperSync/note.md' })),
 	createBinary: jest.fn().mockResolvedValue(undefined),

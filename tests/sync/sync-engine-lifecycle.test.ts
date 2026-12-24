@@ -37,6 +37,7 @@ function makeApp(): {
 	metadataCache: { getFileCache: () => null };
 	fileManager: { processFrontMatter: () => Promise<void> };
 	vault: {
+		getMarkdownFiles: () => [],
 		getAbstractFileByPath: () => null;
 		create: () => Promise<{ path: string }>;
 		createBinary: () => Promise<void>;
@@ -48,6 +49,7 @@ function makeApp(): {
 		metadataCache: { getFileCache: () => null },
 		fileManager: { processFrontMatter: async () => undefined },
 		vault: {
+			getMarkdownFiles: () => [],
 			getAbstractFileByPath: () => null,
 			create: () => Promise.resolve({ path: 'P/note.md' }),
 			createBinary: () => Promise.resolve(),

@@ -119,6 +119,7 @@ export class FolderBackend implements SyncBackend {
 	// False once stopped: a pass still reading then must not hand its scans over.
 	private running = false;
 	private onUnavailable: ((error: SyncError) => void) | null = null;
+	private importedScans: () => ReadonlySet<string> = () => new Set();
 	private onPollResult: { succeeded: () => void } | null = null;
 	private onSourceEmpty: ((empty: EmptySource | null) => void) | null = null;
 
@@ -133,6 +134,10 @@ export class FolderBackend implements SyncBackend {
 
 	setOnUnavailable(callback: (error: SyncError) => void): void {
 		this.onUnavailable = callback;
+	}
+
+	setImportedScans(read: () => ReadonlySet<string>): void {
+		this.importedScans = read;
 	}
 
 	setOnPollResult(callbacks: { succeeded: () => void }): void {
@@ -319,11 +324,15 @@ export class FolderBackend implements SyncBackend {
 		// each file on exFAT and network drives.
 		const jsonFiles = availableFileNames.filter((e) => e.endsWith('.json') && !e.startsWith('.'));
 		this.onSourceEmpty?.(jsonFiles.length === 0 ? 'folder_no_scans' : null);
+		const imported = this.importedScans();
 		const refs: ScanReference[] = [];
 
 		for (const jsonFile of jsonFiles) {
 			const jsonPath = path.join(this.folderPath, jsonFile);
 			const baseName = jsonFile.replace(/\.json$/, '');
+			// Every new scan used to open every old one again, and on a Mac that had
+			// moved them to iCloud, download each of them.
+			if (imported.has(baseName)) {continue;}
 
 			try {
 				// Trust the JSON's imageFileName field first (the app writes `.jpg`
@@ -332,6 +341,7 @@ export class FolderBackend implements SyncBackend {
 				// evicted JSON can't be read yet — its synced flag is unknowable
 				// until fetchScan triggers the download, so discover it anyway.
 				let imageFileName = '';
+				let offloaded = false;
 				const stat = presentSet.has(jsonFile) ? await fs.promises.lstat(jsonPath) : null;
 				if (stat?.isSymbolicLink()) {
 					logger.warn(`${jsonFile} is a link; links are not followed`);
@@ -341,7 +351,7 @@ export class FolderBackend implements SyncBackend {
 					// Discovered unread, so fetchScan reports it instead of every pass
 					// loading it.
 					logger.warn(`${jsonFile} is over the scan size limit`);
-				} else if (stat) {
+				} else if (stat && !(stat.isFile() && isDataless(stat))) {
 					const content = await fs.promises.readFile(jsonPath, 'utf-8');
 					const parsed = peekScanJson(content, jsonFile);
 
@@ -350,6 +360,7 @@ export class FolderBackend implements SyncBackend {
 					}
 					imageFileName = typeof parsed.imageFileName === 'string' ? parsed.imageFileName : '';
 				} else {
+					offloaded = true;
 					logger.info(`${jsonFile} is offloaded — discovering it for download`);
 				}
 
@@ -368,9 +379,15 @@ export class FolderBackend implements SyncBackend {
 					imagePath,
 					// Unknown for an offloaded JSON, which has not been read yet.
 					revision: stat ? `${stat.mtimeMs}:${stat.size}` : undefined,
+					offloaded,
 				});
-			} catch {
-				logger.warn(`Failed to read ${jsonFile} — may be offloaded`);
+			} catch (err) {
+				// Deleted since the listing: nothing to import.
+				if (isENOENT(err)) {continue;}
+				// Listed all the same, so importing it says what is wrong with it. Left out
+				// here, it would never be mentioned and Sync now would say "all synced".
+				logger.warn(`Could not read ${jsonFile}: ${errorMessage(err)}`);
+				refs.push({ id: baseName, jsonPath, imagePath: '' });
 			}
 		}
 

@@ -124,6 +124,7 @@ export class DriveBackend implements SyncBackend {
 	private intervalId: number | null = null;
 	private onScanDiscovered: ((refs: ScanReference[]) => Promise<void>) | null = null;
 	private onPollResult: { failed: (err: unknown) => void; succeeded: () => void } | null = null;
+	private importedScans: () => ReadonlySet<string> = () => new Set();
 	private onSourceEmpty: ((empty: EmptySource | null) => void) | null = null;
 	private account: string | null = null;
 	// False once stopped: a poll still listing then must not hand its scans over.
@@ -197,6 +198,10 @@ export class DriveBackend implements SyncBackend {
 
 	setOnPollResult(callbacks: { failed: (err: unknown) => void; succeeded: () => void }): void {
 		this.onPollResult = callbacks;
+	}
+
+	setImportedScans(read: () => ReadonlySet<string>): void {
+		this.importedScans = read;
 	}
 
 	setOnSourceEmpty(callback: (empty: EmptySource | null) => void): void {
@@ -329,13 +334,15 @@ export class DriveBackend implements SyncBackend {
 		// folder can say that it holds no scans.
 		this.onSourceEmpty?.(jsonFiles.length === 0 && !this.lastSyncTimestamp ? 'drive_no_scans' : null);
 
+		const imported = this.importedScans();
+
 		// The cursor filter also hides a photo created at or before the cursor whose
 		// JSON landed after it (uploads finishing out of order). Look such companions
 		// up by name, with no time filter, before reporting them missing.
 		if (this.lastSyncTimestamp) {
 			const unpaired = jsonFiles
 				.map((f) => f.name.replace(/\.json$/, ''))
-				.filter((baseName) => !imageFor(baseName, imageFiles));
+				.filter((baseName) => !imported.has(baseName) && !imageFor(baseName, imageFiles));
 			for (let i = 0; i < unpaired.length; i += COMPANION_LOOKUP_BATCH) {
 				const names = unpaired.slice(i, i + COMPANION_LOOKUP_BATCH).flatMap(companionNames);
 				try {
@@ -349,7 +356,9 @@ export class DriveBackend implements SyncBackend {
 			}
 		}
 
-		const refs = jsonFiles.map((file) => refFor(file, imageFiles));
+		const refs = jsonFiles
+			.map((file) => refFor(file, imageFiles))
+			.map((ref) => (imported.has(ref.id) ? { ...ref, imported: true } : ref));
 
 		const withImages = refs.filter((r) => r.imagePath !== '');
 		logger.info(`Found ${refs.length} scans, ${withImages.length} with paired images`);

@@ -266,9 +266,10 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 		this.setSyncBusy(isBusy);
 
 		const lastSyncAt = this.plugin.settings.lastSyncAt;
-		const syncedText = lastSyncAt
-			? `Synced. Last sync ${new Date(lastSyncAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
-			: 'Synced';
+		const lastSync = lastSyncAt
+			? `Last sync ${new Date(lastSyncAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
+			: '';
+		const syncedText = [pendingCount > 0 ? STRINGS.SETTINGS_WAITING(pendingCount) : 'Synced', lastSync].filter((t) => t !== '').join('. ');
 		const statusText = isBusy
 			? `Syncing (${pendingCount} pending)...`
 			: status === 'error'

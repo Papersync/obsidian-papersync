@@ -49,6 +49,19 @@ export function removeFromProperty(frontmatter: Record<string, unknown>, propert
 	}
 }
 
+// Every scan that some note in the vault lists. Read from Obsidian's metadata cache,
+// so no note is opened for it. It only ever answers "this one is in": a scan that is
+// not listed (its note was deleted, the property was edited, an old version imported
+// it, or Obsidian has not read that note yet) is unknown, and its own file decides.
+export function importedScans(app: App): Set<string> {
+	const scans = new Set<string>();
+	for (const file of app.vault.getMarkdownFiles()) {
+		const value: unknown = app.metadataCache.getFileCache(file)?.frontmatter?.[SCANS_PROPERTY];
+		for (const id of listedIds(value)) {scans.add(id);}
+	}
+	return scans;
+}
+
 // The notes that miss a photo, by scan id. Read from Obsidian's metadata cache: no
 // note is opened. A note the cache does not know yet is simply found later.
 export function notesMissingPhotos(app: App): Map<string, TFile[]> {

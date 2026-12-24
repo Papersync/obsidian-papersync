@@ -32,7 +32,7 @@ it('names a damaged scan file once, then imports it when it is written again', a
 	const engine = new SyncEngine(
 		new FolderBackend(dir),
 		{
-			vault: { getAbstractFileByPath: () => null, create, createFolder: () => Promise.resolve() },
+			vault: { getMarkdownFiles: () => [], getAbstractFileByPath: () => null, create, createFolder: () => Promise.resolve() },
 			metadataCache: { getFileCache: () => null },
 			fileManager: { processFrontMatter: () => Promise.resolve() },
 		} as unknown as App,
