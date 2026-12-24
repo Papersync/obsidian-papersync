@@ -49,4 +49,13 @@ describe('STRINGS template functions', () => {
 	it('SETTINGS_FOLDER_MISSING_TITLE names the missing folder, not its path', () => {
 		expect(STRINGS.SETTINGS_FOLDER_MISSING_TITLE('Papersync')).toBe('\u26A0 Your Papersync folder "Papersync" is missing');
 	});
+
+	it('names the connected Google account once it is known', () => {
+		expect(STRINGS.SETTINGS_GOOGLE_DRIVE(null)).toBe('✓ Google Drive');
+		expect(STRINGS.SETTINGS_GOOGLE_DRIVE('sam@example.com')).toBe('✓ Google Drive (sam@example.com)');
+	});
+
+	it('says the same about an empty source in Settings and after Sync now', () => {
+		expect(STRINGS.NOTICE_SOURCE_EMPTY('folder_no_scans')).toBe(`Papersync: ${STRINGS.SETTINGS_SOURCE_EMPTY('folder_no_scans')}`);
+	});
 });

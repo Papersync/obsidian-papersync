@@ -16,6 +16,10 @@ export interface ScanReference {
 	imageBytes?: number;
 }
 
+// Why a connected place holds no scans at all, as opposed to nothing new: usually
+// the wrong Google account or the wrong folder, which "all synced" would hide.
+export type EmptySource = 'drive_no_folder' | 'drive_no_scans' | 'folder_no_scans';
+
 export interface SyncBackend {
 	discoverUnsynced(): Promise<ScanReference[]>;
 	fetchScan(ref: ScanReference): Promise<ScanFile>;
@@ -40,6 +44,9 @@ export interface SyncBackend {
 	// instead of only a log line, and the next good one clears it. A poll that
 	// found scans is reported through setOnScanDiscovered instead of succeeded.
 	setOnPollResult?(callbacks: { failed: (err: unknown) => void; succeeded: () => void }): void;
+	// Every discovery says whether the place it looked in holds any scan (null = it
+	// does, or it has before).
+	setOnSourceEmpty?(callback: (empty: EmptySource | null) => void): void;
 	// How long a JSON whose companion photo is missing waits for it, measured from
 	// the ref's createdTime when valid (else first sight). Backends without one use
 	// the first-sight folder grace (COMPANION_GRACE_MS).

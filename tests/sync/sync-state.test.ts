@@ -19,6 +19,7 @@ describe('SyncState', () => {
 			isSyncing: false,
 			lastError: null,
 			lastSyncCompletedAt: 0,
+			emptySource: null,
 		});
 	});
 
@@ -132,5 +133,19 @@ describe('SyncState', () => {
 
 		s.advanceTimestamp('2026-04-12T14:00:00Z'); // earlier — should not move backward
 		expect(s.lastSyncTimestamp).toBe('2026-04-12T14:31:00Z');
+	});
+
+	it('an empty source is told once, and not on top of an error', () => {
+		const s = new SyncState('');
+		const seen = jest.fn();
+		s.subscribe(seen);
+		s.setEmptySource('folder_no_scans');
+		s.setEmptySource('folder_no_scans');
+		expect(seen).toHaveBeenCalledTimes(1);
+
+		s.recordError('gone');
+		s.setEmptySource(null);
+		expect(seen).toHaveBeenCalledTimes(2);
+		expect(s.snapshot).toMatchObject({ status: 'error', emptySource: null });
 	});
 });

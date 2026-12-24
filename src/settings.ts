@@ -234,7 +234,7 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 		if (!this.syncButton || !this.syncDesc) {
 			return;
 		}
-		const { status, pendingCount } = this.plugin.syncState.snapshot;
+		const { status, pendingCount, emptySource } = this.plugin.syncState.snapshot;
 		const isBusy = status === 'syncing';
 
 		this.setSyncBusy(isBusy);
@@ -250,7 +250,7 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 				: status === 'offline'
 					? 'Offline'
 					: this.plugin.syncEngine
-						? syncedText
+						? (emptySource ? STRINGS.SETTINGS_SOURCE_EMPTY(emptySource) : syncedText)
 						: 'Not connected';
 		this.syncDesc.textContent = statusText;
 	}
@@ -815,7 +815,7 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 			visible: () => this.isConnected(),
 			render: (setting) => {
 				const { isGoogleConnected } = this.getConnectionState();
-				setting.setName(isGoogleConnected ? '✓ Google Drive' : `✓ ${this.getFolderDisplayName()}`);
+				setting.setName(isGoogleConnected ? STRINGS.SETTINGS_GOOGLE_DRIVE(null) : `✓ ${this.getFolderDisplayName()}`);
 				setting.setClass('papersync-storage-active');
 				this.addSyncNowButton(setting);
 				setting.addButton((button) =>
@@ -829,9 +829,18 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 							)
 						)
 				);
+				// Which Google account this is, once Google says: two accounts are easy to
+				// mix up. The row stays as it is when the lookup fails.
+				let shown = isGoogleConnected;
+				if (shown) {
+					void this.plugin.googleAccountEmail().then((email) => {
+						if (shown && email !== null) {setting.setName(STRINGS.SETTINGS_GOOGLE_DRIVE(email));}
+					});
+				}
 				// addSyncNowButton caches these for updateSyncState; drop the
 				// references when the row goes so it cannot write into dead DOM.
 				return () => {
+					shown = false;
 					this.syncButton = null;
 					this.syncDesc = null;
 				};

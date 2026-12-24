@@ -283,6 +283,11 @@ export default class PaperSyncPlugin extends Plugin {
 		return 'connected';
 	}
 
+	// The connected Google account's address, for Settings (null: not known).
+	async googleAccountEmail(): Promise<string | null> {
+		return await this.driveBackend?.accountEmail() ?? null;
+	}
+
 	async disconnectGoogle(): Promise<void> {
 		this.detachSync();
 		await this.oauthManager?.disconnect();

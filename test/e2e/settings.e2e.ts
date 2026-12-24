@@ -79,6 +79,14 @@ describe('Settings tab', function () {
 			expect(buttons).toContain('Change storage');
 		});
 
+		it('says that the connected folder holds no scans', async function () {
+			const desc = (): Promise<string> => browser.execute(() =>
+				document.querySelector('.papersync-storage-active .setting-item-description')?.textContent ?? '');
+			await browser.waitUntil(async () => (await desc()).startsWith('No scans in this folder yet'), {
+				timeout: 5000, interval: 200, timeoutMsg: `the empty folder reads: ${await desc()}`,
+			});
+		});
+
 		it('shows the Save scans to, Save scan images and Attachments folder rows', async function () {
 			const names = await visibleSettingNames();
 			expect(names).toContain('Save scans to');

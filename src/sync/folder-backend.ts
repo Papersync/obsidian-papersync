@@ -1,7 +1,7 @@
 import { imageFileNameFor } from '@papersync/scan-format';
 import * as fs from 'fs';
 import * as path from 'path';
-import type { SyncBackend, ScanReference } from '@/sync/sync-backend';
+import type { EmptySource, SyncBackend, ScanReference } from '@/sync/sync-backend';
 import type { ScanFile } from '@/validation/scan-file-schema';
 import { validateScanFile } from '@/validation/scan-file-schema';
 import { createSyncError, scanTooLargeError } from '@/errors/sync-error';
@@ -119,6 +119,7 @@ export class FolderBackend implements SyncBackend {
 	// False once stopped: a pass still reading then must not hand its scans over.
 	private running = false;
 	private onUnavailable: ((error: SyncError) => void) | null = null;
+	private onSourceEmpty: ((empty: EmptySource | null) => void) | null = null;
 
 	// checkIntervalMs is injectable so tests can exercise the monitor without a 5 s wait.
 	constructor(folderPath: string, private readonly checkIntervalMs = FOLDER_CHECK_MS) {
@@ -131,6 +132,10 @@ export class FolderBackend implements SyncBackend {
 
 	setOnUnavailable(callback: (error: SyncError) => void): void {
 		this.onUnavailable = callback;
+	}
+
+	setOnSourceEmpty(callback: (empty: EmptySource | null) => void): void {
+		this.onSourceEmpty = callback;
 	}
 
 	start(): void {
@@ -290,6 +295,7 @@ export class FolderBackend implements SyncBackend {
 		// Hidden files are never scans: macOS leaves a binary `._name.json` beside
 		// each file on exFAT and network drives.
 		const jsonFiles = availableFileNames.filter((e) => e.endsWith('.json') && !e.startsWith('.'));
+		this.onSourceEmpty?.(jsonFiles.length === 0 ? 'folder_no_scans' : null);
 		const refs: ScanReference[] = [];
 
 		for (const jsonFile of jsonFiles) {

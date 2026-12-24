@@ -91,6 +91,8 @@ export class FakeGoogle {
 	// bare mutable offset would.
 	private pageTokens = new Map<string, PageSnapshot>();
 	private seq = 0;
+	/** The address /about answers with. */
+	accountEmail = 'sam@example.com';
 
 	get origin(): string {
 		return `http://127.0.0.1:${this.port}`;
@@ -177,6 +179,11 @@ export class FakeGoogle {
 
 	isIssuedAccessToken(bearer: string): boolean {
 		return this.accessTokens.has(bearer.replace(/^Bearer /, ''));
+	}
+
+	/** Forget every file and folder: a Google account the app never saved to. */
+	emptyDrive(): void {
+		this.files.clear();
 	}
 
 	/** Create the GOOGLE_SCANS_FOLDER folder ('Papersync') and return the leaf folder id. */
@@ -300,6 +307,9 @@ export class FakeGoogle {
 			}
 		}
 
+		if (method === 'GET' && path === '/drive/v3/about') {
+			return sendJson(res, 200, { user: { emailAddress: this.accountEmail } });
+		}
 		if (method === 'GET' && path === '/drive/v3/files') {
 			return this.handleList(res, query);
 		}
