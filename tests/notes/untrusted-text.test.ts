@@ -1,4 +1,5 @@
 import { clampLength, escapeMetadataValue, escapePlainText, flattenLine, keepInert } from '@/notes/untrusted-text';
+import { QUICK_MS, QUICK_TIMEOUT_MS } from '../quick';
 
 const Z = '\u200B';
 
@@ -334,6 +335,6 @@ describe('a very long scan', () => {
 			const started = performance.now();
 			keepInert(text);
 			keepInert(`![](${' '.repeat(LENGTH)}x`);
-			expect(performance.now() - started).toBeLessThan(2000);
-		});
+			expect(performance.now() - started).toBeLessThan(QUICK_MS);
+		}, QUICK_TIMEOUT_MS);
 });

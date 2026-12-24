@@ -1,5 +1,6 @@
 import { isDateFormat } from '@/notes/scan-destination';
 import { formatDateWithPattern } from '@/utils/daily-notes';
+import { QUICK_MS, QUICK_TIMEOUT_MS } from '../quick';
 
 // Each of these is read letter by letter once, however long it is.
 it.each(['Y', 'M', 'D', 'd', 'w', 'YM', 'ddd', 'Do'])('a long run of %j is ready in a moment', (letters) => {
@@ -8,8 +9,8 @@ it.each(['Y', 'M', 'D', 'd', 'w', 'YM', 'ddd', 'Do'])('a long run of %j is ready
 	expect(isDateFormat(name)).toBe(false);
 	expect(formatDateWithPattern(new Date(2026, 3, 12), name)).toBe(name);
 	expect(formatDateWithPattern(new Date(2026, 3, 12), `${'d'.repeat(5000)}b`)).toMatch(/b$/);
-	expect(performance.now() - started).toBeLessThan(1000);
-});
+	expect(performance.now() - started).toBeLessThan(QUICK_MS);
+}, QUICK_TIMEOUT_MS);
 
 it('reads the same runs as dates as before', () => {
 	const at = (pattern: string): string => formatDateWithPattern(new Date(2026, 3, 12), pattern);

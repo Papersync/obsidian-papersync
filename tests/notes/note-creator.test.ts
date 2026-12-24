@@ -4,6 +4,7 @@ import { diskSize } from '../disk-size';
 import { NoteCreator } from '@/notes/note-creator';
 import { validateScanFile } from '@/validation/scan-file-schema';
 import type { ScanFile } from '@/validation/scan-file-schema';
+import { QUICK_MS, QUICK_TIMEOUT_MS } from '../quick';
 
 // getAbstractFileByPath must return a real TFile for the append path (instanceof check).
 const asTFile = (path: string): TFile => Object.assign(new TFile(), { path });
@@ -546,18 +547,18 @@ describe('NoteCreator', () => {
 			const text = part.repeat(2 ** 18 / part.length);
 			const started = performance.now();
 			await renderWithoutPhoto('{{ps_markdown}} ![[{{ps_image_file}}]]', makeScanFile({ markdown: `a\0papersync-photo\0${text}b` }));
-			expect(performance.now() - started).toBeLessThan(2000);
-		});
+			expect(performance.now() - started).toBeLessThan(QUICK_MS);
+		}, QUICK_TIMEOUT_MS);
 
 		it.each([['', ''], ['>\n', ''], ['', '> text\n']])('is ready in a moment for a text that repeats the title of the callout of the photo (%j, %j)', async (between, after) => {
 			const title = '> [!abstract]- Source\n';
 			const markdown = `${(title + between).repeat(40_000)}${after}`;
 			const started = performance.now();
 			const content = await renderWithoutPhoto(`{{ps_markdown}}\n\n${title}> ![[{{ps_image_file}}]]\n`, makeScanFile({ markdown }));
-			expect(performance.now() - started).toBeLessThan(2000);
+			expect(performance.now() - started).toBeLessThan(QUICK_MS);
 			// All that goes is the callout that was there for the photo.
 			expect(content.split(title)).toHaveLength(40_001);
-		});
+		}, QUICK_TIMEOUT_MS);
 
 		it('drops a sized embed line and an inline empty embed', async () => {
 			const content = await renderWithoutPhoto('{{ps_markdown}}\n![[{{ps_image_file}}|300]]\nSee ![[{{ps_image_file}}]] here\n');
