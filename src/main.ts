@@ -35,6 +35,7 @@ const UNMARKED_KEY = 'papersync-unmarked';
 const WELCOMED_KEY = 'papersync-welcomed';
 
 const SAVE_RETRY_MS = 10_000;
+const FILE_CHECKS = 360;
 
 // "Synced" only when nothing is left out.
 function doneText({ stuck, pendingCount }: SyncStateSnapshot): string {
@@ -70,6 +71,7 @@ export default class PaperSyncPlugin extends Plugin {
 	});
 	private conflictAnnounced = false;
 	private saveRetry: number | null = null;
+	private fileCheck: number | null = null;
 	private saveFailed = false;
 	oauthManager: OAuthManager | null = null;
 	syncEngine: SyncEngine | null = null;
@@ -139,7 +141,7 @@ export default class PaperSyncPlugin extends Plugin {
 		}
 
 		// Quitting does not leave the field being typed in, and does not unload plugins.
-		this.registerEvent(this.app.workspace.on('quit', (tasks) => tasks.addPromise(this.saveSettings())));
+		this.registerEvent(this.app.workspace.on('quit', (tasks) => tasks.addPromise(this.saveSettings().catch(console.error))));
 
 		void this.initAsync();
 		logger.info('Plugin loaded');
@@ -156,6 +158,10 @@ export default class PaperSyncPlugin extends Plugin {
 		if (this.saveRetry !== null) {
 			window.clearTimeout(this.saveRetry);
 			this.saveRetry = null;
+		}
+		if (this.fileCheck !== null) {
+			window.clearTimeout(this.fileCheck);
+			this.fileCheck = null;
 		}
 		if (this.firstRunTimeout !== null) {
 			window.clearTimeout(this.firstRunTimeout);
@@ -232,6 +238,7 @@ export default class PaperSyncPlugin extends Plugin {
 		if (connected && !this.syncEngine) {
 			logger.info('The settings file arrived');
 			this.restoreConnection();
+			this.settingsTab?.update();
 		}
 	}
 
@@ -284,7 +291,7 @@ export default class PaperSyncPlugin extends Plugin {
 
 	// The vault was set up on another computer, but this one was never connected.
 	get isNewComputer(): boolean {
-		return this.store.origin !== 'device' && this.settings.saveTo !== '';
+		return (this.store.origin === 'vault' || this.store.origin === 'none') && this.settings.saveTo !== '';
 	}
 
 	private async initAsync(): Promise<void> {
@@ -309,6 +316,20 @@ export default class PaperSyncPlugin extends Plugin {
 			new Notice(STRINGS.NOTICE_SETTINGS_UNREADABLE, 0);
 		}
 		this.restoreConnection();
+		this.awaitSettingsFile(FILE_CHECKS);
+	}
+
+	// Obsidian reports a file that changed, not one that was locked and no longer is, nor
+	// one that arrives with an older date. So while the connection waits for the settings
+	// file, it is looked for, for an hour at most. Any later save or change finds it too.
+	private awaitSettingsFile(checks: number): void {
+		if (this.unloaded || checks === 0 || !this.store.isWaitingForFile) {return;}
+		this.fileCheck = window.setTimeout(() => {
+			this.fileCheck = null;
+			this.onExternalSettingsChange()
+				.catch(console.error)
+				.finally(() => this.awaitSettingsFile(checks - 1));
+		}, SAVE_RETRY_MS);
 	}
 
 	// Resumes this computer's connection, or opens Settings to make one.
@@ -452,7 +473,7 @@ export default class PaperSyncPlugin extends Plugin {
 
 	// Stops sync and stops listening to its state, so a batch the old engine was
 	// still finishing cannot write its cursor back into the settings.
-	private detachSync(): void {
+	detachSync(): void {
 		this.stopSync();
 		this.unsubscribeSyncState?.();
 		this.unsubscribeSyncState = null;

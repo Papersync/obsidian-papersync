@@ -100,6 +100,13 @@ describe('starting after an upgrade from 0.1.8', () => {
 		expect(startSync).toHaveBeenCalledTimes(1);
 	});
 
+	it('storage that was disconnected with 0.1.8 does not make this computer a new one', async () => {
+		const { plugin } = boot({ ...DEFAULT_SETTINGS, ...SHARED, setupComplete: false, backendType: 'none' });
+		await start(plugin);
+		expect(plugin.isNewComputer).toBe(false);
+		expect(plugin.openSettings).toHaveBeenCalledTimes(1);
+	});
+
 	it('a folder on an unplugged drive is still watched, and becomes this computer\'s once it syncs', async () => {
 		const { plugin, device, startSync } = boot(from018({ backendType: 'folder', folderPath: path.join(dir, 'unplugged') }));
 		await start(plugin);
@@ -353,6 +360,87 @@ describe('a settings file that is not there yet', () => {
 		expect(copy).toHaveBeenCalledWith('plugins/papersync/data.json', expect.stringMatching(/^plugins\/papersync\/data\.unreadable-\d+\.json$/));
 		expect(notices[1]).toContain('The old one is kept as');
 		expect(disk.file).toMatchObject({ customFolder: 'Diary' });
+	});
+
+	const LOCKED_AT_START = { [CONNECTION]: { setupComplete: true, backendType: 'folder', folderPath: '/somewhere' } };
+
+	it('looks for a locked file by itself until it can be read', async () => {
+		const { plugin, disk, startSync } = boot(undefined, LOCKED_AT_START);
+		const update = jest.fn();
+		plugin.settingsTab = { update } as never;
+		await start(plugin);
+		await jest.advanceTimersByTimeAsync(60_000);
+		expect(startSync).not.toHaveBeenCalled();
+		disk.file = { ...SHARED };
+		await jest.advanceTimersByTimeAsync(10_000);
+		expect(startSync).toHaveBeenCalledTimes(1);
+		expect(plugin.settings).toMatchObject({ setupComplete: true, templateString: 'FROM THE VAULT' });
+		expect(update).toHaveBeenCalled(); // Settings shows it
+		await jest.advanceTimersByTimeAsync(10_000);
+		expect(jest.getTimerCount()).toBe(0);
+	});
+
+	it('does so for an hour at most, and not once unloaded', async () => {
+		for (const unload of [true, false]) {
+			const { plugin } = boot(undefined, LOCKED_AT_START);
+			await start(plugin);
+			if (unload) { plugin.onunload(); } else { await jest.advanceTimersByTimeAsync(3_700_000); }
+			expect(jest.getTimerCount()).toBe(0);
+		}
+	});
+
+	it('an edit that finds the file readable again brings the connection back too', async () => {
+		const { plugin, disk, startSync } = boot(undefined, LOCKED_AT_START);
+		await start(plugin);
+		disk.file = { ...SHARED };
+		plugin.settings.customFolder = 'Diary';
+		await plugin.saveSettings();
+		expect(startSync).toHaveBeenCalledTimes(1);
+		expect(disk.file).toMatchObject({ customFolder: 'Diary', templateString: 'FROM THE VAULT' });
+	});
+
+	it('the vault\'s own file, older than the one written here meanwhile, brings it back', async () => {
+		const { plugin, disk, startSync } = boot(null, LOCKED_AT_START);
+		await start(plugin);
+		plugin.settings.customFolder = 'Diary';
+		await plugin.saveSettings();
+		await jest.advanceTimersByTimeAsync(20_000);
+		expect(startSync).not.toHaveBeenCalled(); // that was our own
+		disk.file = { ...SHARED }; // Obsidian says nothing about it
+		await jest.advanceTimersByTimeAsync(10_000);
+		expect(startSync).toHaveBeenCalledTimes(1);
+	});
+
+	it('Settings shows the connection when an edit replaced a damaged file', async () => {
+		const { plugin, startSync } = boot(undefined, LOCKED_AT_START);
+		const update = jest.fn();
+		plugin.settingsTab = { update } as never;
+		await start(plugin);
+		plugin.settings.customFolder = 'Diary';
+		await plugin.saveSettings();
+		expect(startSync).toHaveBeenCalledTimes(1);
+		expect(update).toHaveBeenCalledTimes(1);
+	});
+
+	it('an edit while the file is locked for reading too is kept, said, and saved later', async () => {
+		const { plugin, disk, copy } = boot({ ...SHARED });
+		await start(plugin);
+		disk.file = undefined;
+		copy.mockRejectedValue(new Error('EBUSY'));
+		plugin.settings.customFolder = 'Diary';
+		await plugin.saveSettings();
+		await jest.advanceTimersByTimeAsync(30_000);
+		expect(notices).toEqual([STRINGS.NOTICE_SETTINGS_UNSAVED]);
+		expect(disk.writes).toBe(0);
+		// A look at the file in between does not call it saved.
+		await plugin.onExternalSettingsChange();
+		await jest.advanceTimersByTimeAsync(10_000);
+		expect(notices).toHaveLength(1);
+		disk.file = { ...SHARED };
+		await jest.advanceTimersByTimeAsync(10_000);
+		expect(disk.file).toMatchObject({ customFolder: 'Diary' });
+		await jest.advanceTimersByTimeAsync(10_000);
+		expect(jest.getTimerCount()).toBe(0);
 	});
 
 	it('does nothing with a file that arrives after the plugin was unloaded', async () => {

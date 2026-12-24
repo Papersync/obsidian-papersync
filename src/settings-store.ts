@@ -2,6 +2,7 @@ import { DEFAULT_SETTINGS, migrateSettings } from '@/settings';
 import type { PluginSettings } from '@/settings';
 import { sanitizeSettings } from '@/settings-validation';
 import type { DailyNotesConfig } from '@/utils/daily-notes';
+import { errorMessage } from '@/utils/error-message';
 import { logger } from '@/utils/logger';
 
 // Two homes for the settings.
@@ -59,8 +60,9 @@ export interface FileResult {
 }
 
 // Where the connection came from: this computer's own record, a data.json written by
-// 0.1.8 or older (maybe on another computer), or nowhere yet.
-export type ConnectionOrigin = 'device' | 'vault' | 'none';
+// 0.1.8 or older (maybe on another computer), a data.json that says it was disconnected,
+// or nowhere yet.
+export type ConnectionOrigin = 'device' | 'vault' | 'disconnected' | 'none';
 
 function isBag(value: unknown): value is Bag {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -170,7 +172,13 @@ export class SettingsStore {
 			let connected = false;
 			if (data === null) {
 				if (this.file === 'unreadable' && !this.writeFailed) {
-					await this.io.keepUnreadableFile();
+					try {
+						await this.io.keepUnreadableFile();
+					} catch (err) {
+						// Locked rather than damaged: nothing is written over it.
+						logger.warn(`Could not put the settings file aside: ${errorMessage(err)}`);
+						return { changed: {}, connected: false, saved: false };
+					}
 				} else if (this.file === 'missing' && !this.hasSeenFile && this.readDevice() === null) {
 					// The first settings of this vault are made here, so nothing "came with
 					// the vault" later on.
@@ -179,6 +187,8 @@ export class SettingsStore {
 				// A file that broke or was deleted while Obsidian runs is written in full.
 				data = this.hasSeenFile ? { ...this.baseline } : { settingsVersion: DEFAULT_SETTINGS.settingsVersion };
 				if (this.file === 'unreadable') {connected = this.connectIfWaiting(settings, data);}
+			} else {
+				connected = this.connectToFile(settings, data, this.clean(data).data);
 			}
 			return { ...await this.mergeAndWrite(settings, finished, this.clean(data).data), connected };
 		});
@@ -189,11 +199,9 @@ export class SettingsStore {
 		return this.enqueue(async () => {
 			const file = await this.readFile();
 			// Half-written or gone: keep what we have, another change will follow.
-			if (file === null) {return { changed: {}, connected: false, saved: true };}
+			if (file === null) {return { changed: {}, connected: false, saved: this.changedHere(finished).length === 0 };}
 			const { data } = this.clean(file);
-			// Obsidian can report our own first write as a change; that is not the file the
-			// connection waits for.
-			const connected = JSON.stringify(file) !== this.lastWritten && this.connectIfWaiting(settings, data);
+			const connected = this.connectToFile(settings, file, data);
 			return { ...await this.mergeAndWrite(settings, finished, data), connected };
 		});
 	}
@@ -262,6 +270,17 @@ export class SettingsStore {
 		return isBag(data) ? data : null;
 	}
 
+	/** This computer has a connection, or may have one, and no settings file to go with it. */
+	get isWaitingForFile(): boolean {
+		return this.waitingForFile && (this.file === 'unreadable' || this.readDevice() !== null);
+	}
+
+	// Our own first write can be read back here; that is not the file the connection
+	// waits for.
+	private connectToFile(settings: PluginSettings, file: Bag, data: Bag): boolean {
+		return JSON.stringify(file) !== this.lastWritten && this.connectIfWaiting(settings, data);
+	}
+
 	private connectIfWaiting(settings: PluginSettings, data: Bag): boolean {
 		if (!this.waitingForFile || settings.setupComplete) {return false;}
 		this.connect(settings, data);
@@ -273,7 +292,7 @@ export class SettingsStore {
 		this.waitingForFile = false;
 		const own = this.readDevice();
 		Object.assign(settings, own ?? pick(sanitizeSettings(data), DEVICE_KEYS));
-		this.origin = own ? 'device' : settings.setupComplete ? 'vault' : 'none';
+		this.origin = own ? 'device' : settings.setupComplete ? 'vault' : data.setupComplete === false ? 'disconnected' : 'none';
 		this.savedDevice = JSON.stringify(pick(settings, DEVICE_KEYS));
 	}
 

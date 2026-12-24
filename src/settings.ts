@@ -421,7 +421,7 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 
 	private async disconnectFolder(): Promise<void> {
 		const displayName = this.getFolderDisplayName();
-		this.plugin.stopSync();
+		this.plugin.detachSync();
 		this.plugin.settings.backendType = 'none';
 		this.plugin.settings.folderPath = '';
 		this.plugin.settings.folderType = '';
@@ -446,7 +446,7 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 	}
 
 	private async resetSettings(): Promise<void> {
-		this.plugin.stopSync();
+		this.plugin.detachSync();
 		// "Account kept": the storage connection survives. For a folder backend that
 		// is the folder itself; resetting only backendType/setupComplete left a folder
 		// backend pointing at '' (and the settings reporting "Papersync" missing).
@@ -465,7 +465,7 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 	}
 
 	private async fullReset(): Promise<void> {
-		this.plugin.stopSync();
+		this.plugin.detachSync();
 		await this.plugin.oauthManager?.disconnect();
 		await this.plugin.replaceSettings({ ...DEFAULT_SETTINGS });
 		new Notice('Settings cleared. Reconnect your account to continue');
@@ -563,7 +563,7 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 	}
 
 	private async selectFolderLocation(folderPath: string, folderType: string): Promise<void> {
-		this.plugin.stopSync();
+		this.plugin.detachSync();
 		this.plugin.settings.backendType = 'folder';
 		this.plugin.settings.folderPath = folderPath;
 		this.plugin.settings.folderType = folderType;
