@@ -112,6 +112,9 @@ describe('One vault on two computers', function () {
 
 	it('what is typed reaches the vault when the field is left or Settings close, never before', async function () {
 		await openPluginSettings();
+		// Another app that comes to the front takes the focus from the window, which counts as
+		// leaving the field. Here the page keeps it, whatever else happens on this computer.
+		await browser.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
 		const before = fs.readFileSync(dataFile, 'utf-8');
 		await typeInto(EDITOR, 'HALF {{ps_mark');
 		await browser.pause(1500);
