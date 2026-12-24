@@ -1,27 +1,66 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import type { App, Vault } from 'obsidian';
 import { configureFolderBackend, closeSettings, vaultBasePath, writeScan, syncNow, isoStamp, switchToMainWindow } from './helpers';
 import { filesContaining, readFile } from './destination-helpers';
 
+interface AttachmentLookup {
+	folder: string;
+	sourcePath: string | undefined;
+	result: string;
+}
+
+type ImageSettingsWindow = Window & {
+	app: App & {
+		vault: Vault & {
+			getConfig(key: 'attachmentFolderPath'): string;
+			setConfig(key: 'attachmentFolderPath', value: string): void;
+			saveConfig(): Promise<void>;
+			readConfigJson(file: 'app'): Promise<{ attachmentFolderPath?: string } | null>;
+		};
+	};
+	attachmentLookups: AttachmentLookup[];
+};
+
 async function vaultFilesNamed(fragment: string): Promise<string[]> {
 	await switchToMainWindow();
-	return browser.execute((f: string) => (window as unknown as { app: { vault: { getFiles: () => Array<{ path: string }> } } })
+	return browser.execute((f: string) => (window as unknown as ImageSettingsWindow)
 		.app.vault.getFiles().map((file) => file.path).filter((p) => p.includes(f)), fragment);
 }
 
 async function setObsidianAttachmentFolder(value: string): Promise<void> {
 	await switchToMainWindow();
 	await browser.execute(async (v: string) => {
-		const vault = (window as unknown as { app: { vault: {
-			setConfig: (k: string, v: string) => void;
-			getAbstractFileByPath: (p: string) => unknown;
-			createFolder: (p: string) => Promise<unknown>;
-		} } }).app.vault;
-		vault.setConfig('attachmentFolderPath', v);
-		// A user's attachment folder exists; Obsidian's own attachment path lookup
-		// expects it to.
+		const { vault } = (window as unknown as ImageSettingsWindow).app;
 		if (v !== '/' && !vault.getAbstractFileByPath(v)) { await vault.createFolder(v); }
+		vault.setConfig('attachmentFolderPath', v);
+		// Setting the value updates memory immediately. In Obsidian 1.13.4 a
+		// config reload can replace it with the old value before the debounced
+		// save. Persist the fixture before publishing a scan to the watcher.
+		await vault.saveConfig();
+		const stored = (await vault.readConfigJson('app'))?.attachmentFolderPath;
+		const active = vault.getConfig('attachmentFolderPath');
+		if (stored !== v || active !== v) {
+			throw new Error(`Attachment folder setup failed: requested=${v}, stored=${stored}, active=${active}`);
+		}
 	}, value);
+}
+
+async function recordAttachmentLookups(): Promise<void> {
+	await switchToMainWindow();
+	await browser.execute(() => {
+		const page = window as unknown as ImageSettingsWindow;
+		const { fileManager, vault } = page.app;
+		const lookups: AttachmentLookup[] = [];
+		page.attachmentLookups = lookups;
+		const resolve = fileManager.getAvailablePathForAttachment.bind(fileManager);
+		fileManager.getAvailablePathForAttachment = async (filename, sourcePath) => {
+			const folder = vault.getConfig('attachmentFolderPath');
+			const result = await resolve(filename, sourcePath);
+			lookups.push({ folder, sourcePath, result });
+			return result;
+		};
+	});
 }
 
 describe('Scan image settings', function () {
@@ -74,11 +113,19 @@ describe('Scan image settings', function () {
 	it('with the Attachments folder empty, saves the image in Obsidian\'s own attachment folder', async function () {
 		await setObsidianAttachmentFolder('ObsidianAssets');
 		await configureFolderBackend({ folderPath: dir, targetFolder: 'DefaultAttach', attachmentsFolder: '', downloadImages: true });
+		await recordAttachmentLookups();
 		const { id, marker } = newScan('defattach');
 		await syncNow();
 
 		const expected = `ObsidianAssets/papersync-${id}.jpg`;
-		expect(await vaultFilesNamed(`papersync-${id}`)).toEqual([expected]);
+		const actual = await vaultFilesNamed(`papersync-${id}`);
+		if (actual.length !== 1 || actual[0] !== expected) {
+			const lookups = await browser.execute(() => (window as unknown as ImageSettingsWindow).attachmentLookups);
+			throw new Error(
+				`Attachment placement on Obsidian ${browser.getObsidianVersion()}: expected ${expected}, found ${JSON.stringify(actual)}. `
+				+ `Obsidian lookups: ${JSON.stringify(lookups)}`,
+			);
+		}
 		const hits = await filesContaining(marker);
 		expect(hits).toHaveLength(1);
 		expect(await readFile(hits[0]!)).toContain(`![[${expected}]]`);
