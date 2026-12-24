@@ -242,6 +242,22 @@ it('a template that asks first and moves its note then: one note and one questio
 	expect(synced('a')).toBe(true);
 });
 
+it('the same for a note that starts from the template for new notes', async () => {
+	const moved = 'Journal/2026-12-23.md';
+	vault.corePlugins = {};
+	vault.newNoteTemplate = 'T';
+	templater({ question: true, moves: moved });
+	scans('a');
+	start('<% await tp.file.move("Journal/" + await tp.system.prompt("Title")) %># Day', { ...config, saveTo: 'custom', customFolder: 'Notes', customFileName: 'YYYY-MM-DD' } as never);
+	await run();
+	await wait(8_000);
+	answer();
+	await wait(100_000);
+	expect([...vault.files.keys()].filter((name) => name.endsWith('2026-12-23.md'))).toEqual([moved]);
+	expect(vault.text.get(moved)).toContain('Text of a');
+	expect(questions).toBe(1);
+});
+
 it('a note that was deleted while its question was open is made anew', async () => {
 	const pending = templater({ question: true });
 	scans('a');

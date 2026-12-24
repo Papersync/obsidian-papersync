@@ -1,61 +1,43 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { configureFolderBackend, vaultBasePath, writeScan, syncNow, readNotes, isoStamp } from './helpers';
+import { configureFolderBackend, getSyncSnapshot, readNotes, switchToMainWindow, vaultBasePath, waitForNotes, writeScan } from './helpers';
 
-// Regression lock for the fs.watch 'error' listener: deleting the watched folder
-// mid-session must be caught (logged), never an uncaught exception that takes down
-// Obsidian or the plugin.
-describe('Watched-folder deletion resilience', function () {
-	const SCANS = 'PaperSync-watch-scans';
+// The watched folder is deleted while Obsidian runs, and is there again later. The user sees
+// that it is gone, and scans go on coming in by themselves once it is back.
+describe('A watched folder that is deleted', function () {
+	this.timeout(90_000);
 	let dir: string;
 
 	before(async function () {
-		dir = path.join(await vaultBasePath(), SCANS);
+		dir = path.join(await vaultBasePath(), 'PaperSync-watch-scans');
 		fs.mkdirSync(dir, { recursive: true });
 		await configureFolderBackend({ folderPath: dir, targetFolder: 'WatchTest', attachmentsFolder: 'WatchTest/attachments' });
 	});
+	after(function () { fs.rmSync(dir, { recursive: true, force: true }); });
 
-	after(function () {
-		try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
+	const scan = (id: string): void => writeScan(dir, id, {
+		version: 1, createdAt: new Date().toISOString(), markdown: `Body ${id}`, confidence: 90, provider: 'gemini', model: 'gemini-2.5-flash', imageFileName: `${id}.jpg`,
 	});
-
-	it('survives the watched folder being deleted mid-session', async function () {
-		// Retry-safe: this test deletes `dir` mid-flight and only recreates it on
-		// the success path, while before() runs once per describe — so a failed
-		// first attempt used to leave every mocha retry writing into a deleted
-		// folder (ENOENT from writeScan). Recreate up front, idempotently.
-		fs.mkdirSync(dir, { recursive: true });
-
-		// First a normal sync so the watcher is active on a real folder.
-		const stamp = isoStamp();
-		const id = `watch-${stamp}`;
-		const marker = `WATCH_${stamp}`;
-		writeScan(dir, id, {
-			version: 1,
-			createdAt: new Date().toISOString(),
-			markdown: `# ${marker}\n\nBaseline capture before deletion.`,
-			confidence: 90,
-			provider: 'gemini',
-			model: 'gemini-2.5-flash',
-			imageFileName: `${id}.jpg`,
+	async function barSays(text: string): Promise<void> {
+		await switchToMainWindow();
+		await browser.waitUntil(() => browser.execute((wanted: string) => Array.from(document.querySelectorAll('.status-bar-item')).some((item) => item.textContent === wanted), text), {
+			timeout: 15_000, interval: 200, timeoutMsg: `the status bar never said ${text}`,
 		});
-		await syncNow();
-		expect(await readNotes('WatchTest')).toContain(marker);
+	}
 
-		// Delete the watched folder out from under the fs.watch handle.
-		fs.rmSync(dir, { recursive: true, force: true });
-		await browser.pause(1500);
+	it('is said to be gone, and is watched again once it is back, all without Sync now', async function () {
+		scan('watch-before');
+		await waitForNotes('WatchTest', 'Body watch-before', 20_000);
+		await barSays('Papersync: synced');
 
-		// A manual sync against the now-missing folder must be caught, not fatal.
-		await syncNow();
+		fs.rmSync(dir, { recursive: true });
+		await barSays('Papersync: error');
+		expect((await getSyncSnapshot()).lastError).toContain('Your Papersync folder is missing');
 
-		const alive = await browser.execute(() => {
-			const app = (window as unknown as { app: { plugins: { plugins: Record<string, unknown> } } }).app;
-			return !!(app.plugins.plugins['papersync'] || app.plugins.plugins['obsidian-papersync']);
-		});
-		expect(alive).toBe(true);
-
-		// Recreate so the after-hook cleanup path is safe.
-		fs.mkdirSync(dir, { recursive: true });
+		fs.mkdirSync(dir);
+		await barSays('Papersync: synced');
+		scan('watch-after');
+		await waitForNotes('WatchTest', 'Body watch-after', 20_000);
+		expect((await readNotes('WatchTest')).split('Body watch-before')).toHaveLength(2);
 	});
 });

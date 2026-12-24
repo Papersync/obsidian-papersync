@@ -139,7 +139,18 @@ jobs:
 
       # The obsidian reporter prints each capability row's resolved Obsidian and
       # installer versions ("Running: obsidian vX (installer: vY)").
-      - name: Run E2E tests
-        run: npm run test:e2e
+      - name: Run E2E tests, oldest supported Obsidian
+        run: npx wdio run ./wdio.conf.mts
         env:
           DISPLAY: ':99'
+          OBSIDIAN_E2E_ROW: earliest
+
+      # In the time of a real user, not in UTC: which day a scan belongs to, and the time in
+      # its heading, are a question of the clock on the wall.
+      - name: Run E2E tests, latest Obsidian, in Los Angeles time
+        if: ${{ !cancelled() }}
+        run: npx wdio run ./wdio.conf.mts
+        env:
+          DISPLAY: ':99'
+          OBSIDIAN_E2E_ROW: latest
+          TZ: America/Los_Angeles

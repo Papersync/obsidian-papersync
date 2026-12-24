@@ -242,6 +242,19 @@ describe('files that are still in the cloud', () => {
 		engine.stop();
 	});
 
+	it('nor those that are on the disk already, however many are waited for', async () => {
+		const ids = ['a', 'b', 'c', 'd', 'e', 'z'];
+		for (const id of ids) { write(id); }
+		evict(ids.slice(0, 5));
+		const backend = new FolderBackend(dir);
+		const fetchScan = backend.fetchScan.bind(backend);
+		jest.spyOn(backend, 'fetchScan').mockImplementation((ref) => (ref.id === 'z' ? fetchScan(ref) : Promise.reject(createSyncError('icloud_offloaded', 'not down yet'))));
+		const { engine } = sync(backend);
+		await pass(engine, true);
+		expect(textOf('z')).toBe(1);
+		engine.stop();
+	});
+
 	it('go round all of them when many never come down', async () => {
 		const ids = ['a', 'b', 'c', 'd', 'e', 'f'];
 		for (const id of ids) { write(id); }

@@ -516,6 +516,18 @@ describe('Google Drive', () => {
 		expect(vault.text.get(NOTE)).toContain('Text of theirs');
 	});
 
+	it('of two scans with exactly the same upload time, the one that waits for its photo is found after a restart', async () => {
+		const drive = new Drive({ scan: at(9), ready: at(9) });
+		drive.photos.add('ready');
+		const { engine, state, sync } = computer(drive.connect());
+		await sync();
+		expect(vault.frontmatter(NOTE)).toEqual({ 'papersync-scans': ['ready'] });
+		engine.stop();
+		drive.photos.add('scan');
+		await computer(drive.connect(state.lastSyncTimestamp)).sync();
+		expect(vault.text.get(NOTE)).toContain(WHOLE);
+	});
+
 	it('one failed look for a late photo is not an error yet, the third in a row is, and a lost sign-in at once', async () => {
 		const drive = new Drive({ scan: at(9) });
 		const backend = drive.connect();

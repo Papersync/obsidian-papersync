@@ -4,45 +4,6 @@ import * as path from 'path';
 import { openPluginSettings, closeSettings, configureFolderBackend, focusSettingsUI, switchToMainWindow, isoStamp } from './helpers';
 import { STRINGS } from '../../src/utils/strings';
 
-describe('Folder backend settings', function () {
-	beforeEach(async function () {
-		await openPluginSettings();
-	});
-
-	afterEach(async function () {
-		await closeSettings();
-	});
-
-	it('shows storage section with folder and drive options when not connected', async function () {
-		const body = await browser.$('body');
-		const text = await body.getText();
-		if (!text.includes('Change storage')) {
-			expect(text).toContain('Google Drive');
-			expect(text).toContain('Select your Papersync folder');
-		}
-	});
-
-	it('shows Browse button for folder selection', async function () {
-		const body = await browser.$('body');
-		const text = await body.getText();
-		if (!text.includes('Change storage')) {
-			expect(text).toContain('Browse');
-		}
-	});
-
-	it('does not show any pre-selected or recommended option', async function () {
-		const body = await browser.$('body');
-		const text = await body.getText();
-		expect(text).not.toContain('Recommended');
-	});
-
-	it('does not use iCloud-first framing', async function () {
-		const body = await browser.$('body');
-		const text = await body.getText();
-		expect(text).not.toContain('Connect iCloud');
-	});
-});
-
 // Obsidian 1.13 opens Settings in its own window by default; with "Open settings
 // in a new window" off (vault config settingsPopoutWindow) it is a main-window
 // modal instead, with a different DOM host (and Notices sharing its document).

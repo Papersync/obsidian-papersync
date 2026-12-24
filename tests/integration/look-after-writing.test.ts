@@ -182,6 +182,18 @@ describe('it is made on every way out of a pass', () => {
 	});
 });
 
+it('a similar list that was in the note before does not hide that the new one is gone', async () => {
+	const older = 'Mine\n- [ ] Milk\n- [ ] Bread\n- [ ] Call Sara\n';
+	overwrite(older);
+	fs.writeFileSync(file('a'), JSON.stringify({
+		version: 1, createdAt: '2026-12-23T14:30:00Z', markdown: '- [ ] Milk\n- [ ] Bread\n- [ ] Pay rent', confidence: 95, provider: 'p', model: 'm', imageFileName: 'a.jpg',
+	}));
+	await run();
+	overwrite(older);
+	await wait(LOOK_AFTER_MS);
+	expect(vault.text.get(NOTE)).toContain('Pay rent');
+});
+
 describe('Obsidian quits in between', () => {
 	it.each([
 		['after the text and before the name', '\n\n***\n\nText of a\n'],
@@ -206,6 +218,16 @@ describe('Obsidian quits in between', () => {
 		expect(vault.frontmatter(NOTE)).toEqual({ 'papersync-scans': ['a'] });
 	});
 
+	it('after the text alone, and its photo is there now: the text is not written again', async () => {
+		write('a');
+		fs.writeFileSync(path.join(dir, 'a.jpg'), 'photo');
+		start(undefined, { ...config, downloadImages: true });
+		overwrite('Mine\n\n***\n\nText of a\n');
+		await run();
+		expect(textOf('a')).toBe(1);
+		expect(vault.frontmatter(NOTE)).toEqual({ 'papersync-scans': ['a'] });
+	});
+
 	it('after the name and before the mark: nothing is written again', async () => {
 		write('a');
 		overwrite('---\npapersync-scans: [a]\n---\nMine\n\n***\n\nText of a\n');
@@ -221,6 +243,14 @@ describe('the same words again are another scan', () => {
 	}));
 
 	it('in one import', async () => {
+		words('a', '2026-12-23T14:30:00Z');
+		words('b', '2026-12-23T14:31:00Z');
+		await run();
+		expect(textOf('milk')).toBe(2);
+	});
+
+	it('in one import that makes the note', async () => {
+		vault.remove(NOTE);
 		words('a', '2026-12-23T14:30:00Z');
 		words('b', '2026-12-23T14:31:00Z');
 		await run();

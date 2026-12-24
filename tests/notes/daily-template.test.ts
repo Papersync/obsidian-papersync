@@ -96,6 +96,13 @@ describe('core Daily notes', () => {
 		expect(vault.frontmatter('Daily/2026-12-23.md')).toEqual({ 'papersync-scans': ['scan-1'] });
 	});
 
+	it('a property with one value of the user\'s own stays as it is when the scan template brings a list', async () => {
+		const vault = coreVault({}, { 'Daily/2026-12-23.md': '---\ntags: work\nmood: good\n---\nMine\n' });
+		await new NoteCreator(vault.app, vault.app.vault, { ...config, templateString: `---\ntags: [scan]\nmood: [new]\n---\n${config.templateString}` }).createOrAppend(scan(), null, 'scan-1');
+		expect(vault.frontmatter('Daily/2026-12-23.md')).toEqual({ tags: 'work', mood: 'good', 'papersync-scans': ['scan-1'] });
+		expect(body(vault, 'Daily/2026-12-23.md')).toContain('Call the plumber');
+	});
+
 	it('a scan waiting for its day never gets the template twice', async () => {
 		const vault = coreVault({ template: 'T' }, { 'T.md': TEMPLATE });
 		const creator = new NoteCreator(vault.app, vault.app.vault, config);

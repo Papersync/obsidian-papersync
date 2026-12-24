@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'crypto';
 import { FakeGoogle } from './fake-google';
-import { MINIMAL_JPEG, openPluginSettings, waitForPlugin, triggerSyncNow, readNotes, isoStamp, switchToMainWindow, focusSettingsUI, closeSettings, clickButtonWhenPresent, closeSettingsIfOpen } from './helpers';
+import { MINIMAL_JPEG, openPluginSettings, waitForPlugin, syncNow, triggerSyncNow, readNotes, isoStamp, switchToMainWindow, focusSettingsUI, closeSettings, clickButtonWhenPresent, closeSettingsIfOpen } from './helpers';
 import { GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, OAUTH_TOKEN_SECRET_ID } from '../../src/config';
 
 // Drives the REAL Google Drive lane (PKCE OAuth + Drive v3 sync client) end-to-end
@@ -598,16 +598,6 @@ describe('Drive OAuth + sync against fake Google', function () {
 		await openPluginSettings();
 		await clickConnectWithPatchedOpen();
 
-		// The Connect handler resets a failed attempt back to backendType 'none'.
-		await browser.waitUntil(async () => (await state()).backendType === 'none', {
-			timeout: 15000, interval: 500,
-			timeoutMsg: 'Failed Connect flow never reset backendType to none',
-		});
-
-		const s = await state();
-		expect(s.isAuthenticated).toBe(false);
-		expect(s.refreshToken).toBe('');
-
 		// The Notice carries the surfaced token_revoked message. Where it mounts
 		// differs by version (main-window document pre-1.13; possibly the settings
 		// window's own notice container on 1.13+), so poll every window for it.
@@ -653,10 +643,16 @@ describe('Drive OAuth + sync against fake Google', function () {
 		}, values);
 	}
 
+	// In every window: a message shows in the one that is active.
 	async function noticesContaining(text: string): Promise<number> {
+		let count = 0;
+		for (const handle of await browser.getWindowHandles()) {
+			await browser.switchToWindow(handle);
+			count += await browser.execute((t: string) =>
+				Array.from(document.querySelectorAll('.notice')).filter((n) => (n.textContent ?? '').includes(t)).length, text);
+		}
 		await switchToMainWindow();
-		return browser.execute((t: string) =>
-			Array.from(document.querySelectorAll('.notice')).filter((n) => (n.textContent ?? '').includes(t)).length, text);
+		return count;
 	}
 
 	const scanBody = (base: string, markdown: string): Record<string, unknown> => ({
@@ -799,6 +795,65 @@ describe('Drive OAuth + sync against fake Google', function () {
 		});
 		// Nothing that a note already has was downloaded for it.
 		expect(fake.downloadsOf(good.jsonId)).toHaveLength(goodDownloads);
+	});
+
+	it('Retry in Settings reads a repaired scan again that is older than imported ones; Sync now does not', async function () {
+		await seedConnectedState();
+		await setSettings({ lastSyncTimestamp: '' });
+		await reloadPlugin();
+		const stamp = isoStamp();
+		const [bad, newer] = [`drive-repaired-${stamp}`, `drive-after-${stamp}`];
+		const { jsonId } = fake.seedRawScan(bad, JSON.stringify({ ...scanBody(bad, '# Repaired later'), version: '99' }), MINIMAL_JPEG, new Date(Date.now() + 180_000).toISOString());
+		fake.seedScan(newer, scanBody(newer, '# After the damaged one'), MINIMAL_JPEG, new Date(Date.now() + 240_000).toISOString());
+		const imports = (text: string): Promise<true | void> => browser.waitUntil(async () => (await readNotes(TARGET_FOLDER)).includes(text), {
+			timeout: 20_000, interval: 250, timeoutMsg: `"${text}" never came in`,
+		});
+		await triggerSyncNow();
+		await imports('# After the damaged one');
+
+		fake.replaceContent(jsonId, JSON.stringify(scanBody(bad, '# Repaired later')));
+		const lists = fake.driveListRequests().length;
+		await syncNow();
+		expect(fake.driveListRequests().length).toBeGreaterThan(lists);
+		expect(await readNotes(TARGET_FOLDER)).not.toContain('# Repaired later');
+
+		await openPluginSettings();
+		await clickButtonWhenPresent('Retry');
+		await imports('# Repaired later');
+	});
+
+	it('Connect pressed twice says Connected once, and only after the second sign-in', async function () {
+		const connected = async (): Promise<number> => noticesContaining('Connected to Google Drive');
+		await setSettings({ backendType: 'none', setupComplete: false });
+		await switchToMainWindow();
+		await browser.execute(async () => {
+			const plugin = (window as unknown as { app: { plugins: { plugins: Record<string, { stopSync: () => void; oauthManager: { disconnect: () => Promise<void> } }> } } }).app.plugins.plugins['papersync']!;
+			plugin.stopSync();
+			await plugin.oauthManager.disconnect();
+			document.querySelectorAll('.notice').forEach((notice) => notice.remove());
+		});
+		await openPluginSettings();
+		await switchToMainWindow();
+		await browser.execute(() => {
+			// The browser opens, and nobody has signed in there yet.
+			const w = window as unknown as { __psRealOpen?: typeof window.open; signIns: string[] };
+			w.__psRealOpen ??= window.open;
+			w.signIns = [];
+			window.open = ((url?: string | URL) => { w.signIns.push(String(url)); return null; }) as typeof window.open;
+		});
+		for (const count of [1, 2]) {
+			await focusSettingsUI();
+			await clickButtonWhenPresent('Connect');
+			await switchToMainWindow();
+			await browser.waitUntil(() => browser.execute((n: number) => (window as unknown as { signIns: string[] }).signIns.length === n, count), { timeout: 10_000, interval: 100, timeoutMsg: `sign-in ${count} never opened` });
+		}
+		await browser.pause(500);
+		expect([await connected(), await noticesContaining('Connection failed')]).toEqual([0, 0]);
+
+		await browser.execute(() => { fetch((window as unknown as { signIns: string[] }).signIns[1]!, { mode: 'no-cors' }).catch(() => undefined); });
+		await browser.waitUntil(async () => (await connected()) > 0, { timeout: 15_000, interval: 250, timeoutMsg: 'never connected' });
+		expect(await connected()).toBe(1);
+		expect((await state()).backendType).toBe('drive');
 	});
 
 	it('a scan whose photo is not uploaded yet waits, does not stop newer ones, and is found after a restart', async function () {

@@ -7,7 +7,7 @@ FROM ubuntu:24.04
 LABEL papersync=obsidian-e2e
 # A display, a window manager, and the libraries Obsidian (Electron) links to.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-	ca-certificates xvfb herbstluftwm x11-xserver-utils fonts-liberation \
+	ca-certificates tzdata xvfb herbstluftwm x11-xserver-utils fonts-liberation \
 	libatomic1 libasound2t64 libatk-bridge2.0-0t64 libgbm1 libgtk-3-0t64 libnotify4 libnss3 libsecret-1-0 libxss1 libxtst6 \
 	&& rm -rf /var/lib/apt/lists/*
 COPY --from=node /usr/local/ /usr/local/

@@ -8,10 +8,11 @@ describe('triggerICloudDownload (non-macOS short-circuit)', () => {
 	});
 
 	it('returns false immediately when not on macOS', async () => {
-		const start = Date.now();
+		const wait = jest.spyOn(window, 'setTimeout');
 		const result = await triggerICloudDownload('/some/path.json', 10_000);
 		expect(result).toBe(false);
-		expect(Date.now() - start).toBeLessThan(1_500); // no polling: that waits two seconds at a time
+		expect(wait).not.toHaveBeenCalled(); // no polling
+		wait.mockRestore();
 	});
 });
 
