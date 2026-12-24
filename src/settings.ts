@@ -193,6 +193,9 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 	private shownLoss: string | null = null;
 	private previewComponent: Component | null = null;
 	private previewDebounce: number | null = null;
+	private stuckUI: { setting: Setting; retry: HTMLButtonElement } | null = null;
+	// Whether the row was last painted visible (null = not painted since it was hidden).
+	private shownStuck: boolean | null = null;
 	private editingTemplate = false;
 	private updateWhenLeft = false;
 	// The Save scans to row's live parts, while that row is rendered.
@@ -243,6 +246,7 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 	}
 
 	updateSyncState(): void {
+		this.paintStuckScans();
 		// The folder went missing (a sync or the backend reported it) or came back
 		// while the tab is open: swap the picker (with its missing-folder warning)
 		// and the connected row. The swap is a visibility change only
@@ -280,6 +284,27 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 						? (emptySource ? STRINGS.SETTINGS_SOURCE_EMPTY(emptySource) : syncedText)
 						: 'Not connected';
 		this.syncDesc.textContent = statusText;
+	}
+
+	// The list of scans that did not import, while its row is rendered. The row comes and
+	// goes with the first and the last of them, which is a visibility change only.
+	private paintStuckScans(): void {
+		const ui = this.stuckUI;
+		if (!ui) {
+			return;
+		}
+		const { stuck, status } = this.plugin.syncState.snapshot;
+		ui.setting.setName(STRINGS.SETTINGS_STUCK_TITLE(stuck.length));
+		ui.setting.descEl.empty();
+		for (const line of STRINGS.SETTINGS_STUCK_LINES(stuck)) {
+			ui.setting.descEl.createDiv({ text: line });
+		}
+		ui.retry.disabled = status === 'syncing' || !this.plugin.syncEngine;
+		const shown = stuck.length > 0;
+		if (this.shownStuck !== null && this.shownStuck !== shown) {
+			this.shownStuck = shown;
+			this.refreshDomState();
+		}
 	}
 
 	private setSyncBusy(busy: boolean): void {
@@ -432,6 +457,7 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 		this.syncButton = null;
 		this.syncDesc = null;
 		this.shownLoss = null;
+		this.shownStuck = null;
 		this.teardownPreview();
 		// Settings closed: whatever is in the fields now is final.
 		this.plugin.commitSettings();
@@ -887,6 +913,29 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 					shown = false;
 					this.syncButton = null;
 					this.syncDesc = null;
+				};
+			},
+		});
+
+		defs.push({
+			name: 'Scans that could not be imported',
+			aliases: ['failed', 'stuck', 'error', 'retry', 'damaged'],
+			visible: () => {
+				this.shownStuck = this.plugin.syncState.snapshot.stuck.length > 0;
+				return this.isConnected() && this.shownStuck;
+			},
+			render: (setting) => {
+				setting.setClass('papersync-warning-row');
+				setting.setClass('papersync-stuck-scans');
+				setting.addButton((button) => {
+					button.setButtonText('Retry').onClick(asyncHandler(async () => {
+						await this.plugin.syncEngine?.retryStuck();
+					}));
+					this.stuckUI = { setting, retry: button.buttonEl };
+				});
+				this.paintStuckScans();
+				return () => {
+					this.stuckUI = null;
 				};
 			},
 		});

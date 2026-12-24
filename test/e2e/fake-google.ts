@@ -229,6 +229,11 @@ export class FakeGoogle {
 		return { jsonId, imageId };
 	}
 
+	/** New bytes for a file, its times untouched: as if the plugin learned to read it. */
+	replaceContent(id: string, json: string): void {
+		this.files.get(id)!.content = Buffer.from(json);
+	}
+
 	/** Every alt=media download of one file, in order. */
 	downloadsOf(id: string): RecordedRequest[] {
 		return this.requests.filter((r) => r.method === 'GET' && r.path === `/drive/v3/files/${id}`);

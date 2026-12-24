@@ -1,5 +1,6 @@
 import { logger } from '@/utils/logger';
 import type { EmptySource } from '@/sync/sync-backend';
+import type { StuckScan } from '@/sync/stuck-scans';
 
 export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'error' | 'offline';
 
@@ -11,6 +12,7 @@ export interface SyncStateSnapshot {
 	lastError: string | null;
 	lastSyncCompletedAt: number;
 	emptySource: EmptySource | null;
+	stuck: StuckScan[];
 }
 
 type SyncStateListener = (snapshot: SyncStateSnapshot) => void;
@@ -23,6 +25,7 @@ export class SyncState {
 	private _lastError: string | null = null;
 	private _lastSyncCompletedAt = 0;
 	private _emptySource: EmptySource | null = null;
+	private _stuck: StuckScan[] = [];
 	private listeners: SyncStateListener[] = [];
 
 	constructor(lastSyncTimestamp: string) {
@@ -48,6 +51,7 @@ export class SyncState {
 			lastError: this._lastError,
 			lastSyncCompletedAt: this._lastSyncCompletedAt,
 			emptySource: this._emptySource,
+			stuck: this._stuck,
 		};
 	}
 
@@ -75,6 +79,13 @@ export class SyncState {
 			logger.info(`Sync state: ${status}${pendingCount !== undefined ? ` (${pendingCount} pending)` : ''}`);
 			this.notify();
 		}
+	}
+
+	// The scans that did not import. Listeners hear about a change only.
+	setStuck(stuck: StuckScan[]): void {
+		if (JSON.stringify(stuck) === JSON.stringify(this._stuck)) {return;}
+		this._stuck = stuck;
+		this.notify();
 	}
 
 	// Every discovery reports this, so listeners hear about a change only.

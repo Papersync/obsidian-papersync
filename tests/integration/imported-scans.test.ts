@@ -15,6 +15,7 @@ import { ErrorHandler } from '@/errors/error-handler';
 import type { OAuthManager } from '@/auth/oauth-manager';
 import { STRINGS } from '@/utils/strings';
 import { FakeVault } from '../fake-vault';
+import { settle } from '../settle';
 
 const config = {
 	templateString: '{{ps_markdown}}\n', saveTo: 'custom' as const, customFolder: 'Notes', customFileName: 'YYYY-MM-DD',
@@ -117,11 +118,7 @@ it('a scan that could not be marked as imported is in its note once, whatever th
 	const markSynced = jest.spyOn(backend, 'markSynced').mockRejectedValue(Object.assign(new Error('read-only'), { code: 'EROFS' }));
 	jest.useFakeTimers();
 	try {
-		const run = async (engine: SyncEngine): Promise<void> => {
-			const done = engine.forceSyncNow({ quiet: true });
-			await jest.advanceTimersByTimeAsync(10_000);
-			await done;
-		};
+		const run = (engine: SyncEngine): Promise<void> => settle(engine.forceSyncNow({ quiet: true }));
 		const { engine } = sync(backend);
 		await run(engine);
 		// The mark is tried again as long as this session runs...
@@ -231,11 +228,7 @@ describe('files that are still in the cloud', () => {
 	beforeEach(() => { jest.useFakeTimers(); });
 	afterEach(() => { jest.useRealTimers(); });
 
-	async function pass(engine: SyncEngine, quiet = false): Promise<void> {
-		const done = engine.forceSyncNow({ quiet });
-		await jest.advanceTimersByTimeAsync(10_000);
-		await done;
-	}
+	const pass = (engine: SyncEngine, quiet = false): Promise<void> => settle(engine.forceSyncNow({ quiet }));
 
 	it('are said to wait, without trying each of them, and imported once they are down', async () => {
 		const ids = ['a', 'b', 'c'];

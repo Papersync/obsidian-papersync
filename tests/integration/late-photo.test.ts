@@ -12,6 +12,7 @@ import { ErrorHandler } from '@/errors/error-handler';
 import { OTHER_COMPUTER_WAIT_MS } from '@/sync/late-photos';
 import { STRINGS } from '@/utils/strings';
 import { FakeVault } from '../fake-vault';
+import { realTick } from '../settle';
 
 const NOTE = 'Notes/2026-12-23.md';
 const config = {
@@ -20,10 +21,6 @@ const config = {
 	attachmentsFolder: 'Attachments',
 	downloadImages: true,
 };
-
-// Lets the real file system answer while the clock is faked.
-const realTimeout = setTimeout;
-const realTick = (): Promise<void> => new Promise((resolve) => realTimeout(resolve, 5));
 
 let dir: string;
 let vault: FakeVault;

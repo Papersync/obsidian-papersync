@@ -82,14 +82,13 @@ describe('starting after an upgrade from 0.1.8', () => {
 		expect(notices).toEqual([]);
 	});
 
-	it('a working Google Drive keeps syncing from where it was', async () => {
-		const lastSyncTimestamp = '2026-12-01T10:00:00.000Z';
-		const { plugin, device, startSync } = boot(from018({ backendType: 'drive', lastSyncTimestamp }), {}, 'token');
+	it('a working Google Drive keeps syncing, and lists everything once for what 0.1.8 skipped', async () => {
+		const { plugin, device, startSync } = boot(from018({ backendType: 'drive', lastSyncTimestamp: '2026-12-01T10:00:00.000Z' }), {}, 'token');
 		await start(plugin);
 
 		expect(startSync).toHaveBeenCalledTimes(1);
 		expect(plugin.openSettings).not.toHaveBeenCalled();
-		expect(device[CONNECTION]).toMatchObject({ backendType: 'drive', lastSyncTimestamp });
+		expect(device[CONNECTION]).toMatchObject({ backendType: 'drive', lastSyncTimestamp: '' });
 	});
 
 	it('a folder on an unplugged drive is still watched, and becomes this computer\'s once it syncs', async () => {

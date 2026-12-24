@@ -21,8 +21,8 @@ describe('STRINGS template functions', () => {
 	});
 
 	it('NOTICE_NOTHING_NEW_SKIPPED counts the files that cannot be imported', () => {
-		expect(STRINGS.NOTICE_NOTHING_NEW_SKIPPED(1)).toBe("Papersync: nothing new. 1 scan file can't be imported");
-		expect(STRINGS.NOTICE_NOTHING_NEW_SKIPPED(2)).toBe("Papersync: nothing new. 2 scan files can't be imported");
+		expect(STRINGS.NOTICE_NOTHING_NEW_SKIPPED(1)).toBe("Papersync: nothing new. 1 scan file can't be imported. See the Papersync settings");
+		expect(STRINGS.NOTICE_NOTHING_NEW_SKIPPED(2)).toBe("Papersync: nothing new. 2 scan files can't be imported. See the Papersync settings");
 	});
 
 	it('NOTICE_WAITING_FOR_DOWNLOAD names the plugin and pluralises the count', () => {
@@ -68,5 +68,14 @@ describe('STRINGS template functions', () => {
 		expect(STRINGS.STATUS_WAITING(3)).toBe('Papersync: 3 waiting for download');
 		expect(STRINGS.SETTINGS_WAITING(1)).toBe('1 scan waiting for download');
 		expect(STRINGS.SETTINGS_WAITING(2)).toBe('2 scans waiting for download');
+	});
+
+	it('lists stuck scans with the reason, and not without end', () => {
+		expect(STRINGS.SETTINGS_STUCK_TITLE(1)).toBe('1 scan could not be imported');
+		expect(STRINGS.SETTINGS_STUCK_TITLE(2)).toBe('2 scans could not be imported');
+		expect(STRINGS.SETTINGS_STUCK_LINES([{ fileName: 'a.json', reason: 'schema_mismatch' }])).toEqual(['a.json: the file is damaged']);
+		const seven = Array.from({ length: 7 }, (_, i) => ({ fileName: `${i}.json`, reason: 'scan_too_large' as const }));
+		expect(STRINGS.SETTINGS_STUCK_LINES(seven)).toHaveLength(6);
+		expect(STRINGS.SETTINGS_STUCK_LINES(seven)[5]).toBe('and 2 more');
 	});
 });

@@ -20,6 +20,7 @@ describe('SyncState', () => {
 			lastError: null,
 			lastSyncCompletedAt: 0,
 			emptySource: null,
+			stuck: [],
 		});
 	});
 

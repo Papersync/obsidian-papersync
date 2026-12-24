@@ -1,0 +1,251 @@
+// Scans that did not import: listed with a reason, retried when the user asks, and on
+// Google Drive found again after a restart, so that updating the plugin helps.
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import * as obsidian from 'obsidian';
+import { FolderBackend } from '@/sync/folder-backend';
+import { SyncEngine } from '@/sync/sync-engine';
+import { SyncState } from '@/sync/sync-state';
+import type { ScanReference, SyncBackend } from '@/sync/sync-backend';
+import type { ScanFile } from '@/validation/scan-file-schema';
+import { ErrorHandler } from '@/errors/error-handler';
+import { createSyncError } from '@/errors/sync-error';
+import type { SyncError } from '@/errors/sync-error';
+import { STRINGS } from '@/utils/strings';
+import { FakeVault } from '../fake-vault';
+import { settle } from '../settle';
+
+const config = {
+	templateString: '{{ps_markdown}}\n', saveTo: 'custom' as const, customFolder: 'Notes', customFileName: 'YYYY-MM-DD',
+	attachmentsFolder: 'Attachments', downloadImages: false,
+};
+const at = (hour: number): string => `2026-12-23T${String(hour).padStart(2, '0')}:00:00.000Z`;
+
+let vault: FakeVault;
+let notices: string[];
+beforeEach(() => {
+	jest.useFakeTimers();
+	vault = new FakeVault();
+	notices = [];
+	jest.spyOn(obsidian, 'Notice').mockImplementation(function (m: string | DocumentFragment) {
+		notices.push(typeof m === 'string' ? m : (m.textContent ?? ''));
+	} as never);
+	Object.defineProperty(window.navigator, 'onLine', { value: true, configurable: true });
+});
+afterEach(() => {
+	jest.useRealTimers();
+	jest.restoreAllMocks();
+});
+
+function start(backend: SyncBackend, saved = ''): { engine: SyncEngine; state: SyncState; run: (quiet?: boolean) => Promise<void>; retry: () => Promise<void> } {
+	const state = new SyncState(saved);
+	const engine = new SyncEngine(backend, vault.app, config, new ErrorHandler(), state);
+	return { engine, state, run: (quiet = true) => settle(engine.forceSyncNow({ quiet })), retry: () => settle(engine.retryStuck()) };
+}
+
+// Google Drive as far as the engine sees it: lists what is newer than its cursor.
+class Drive {
+	files = new Map<string, { at: string; error?: SyncError; synced?: boolean }>();
+	downloads: string[] = [];
+
+	connect(cursor = ''): SyncBackend {
+		let from = cursor;
+		let imported = (): ReadonlySet<string> => new Set();
+		return {
+			polls: true,
+			setImportedScans: (read) => { imported = read; },
+			discoverUnsynced: () => Promise.resolve([...this.files].filter(([, f]) => f.at > from)
+				.map(([id, f]): ScanReference => ({ id, jsonPath: id, imagePath: '', createdTime: f.at, revision: 'r1', imported: imported().has(id) }))),
+			fetchScan: (ref) => {
+				this.downloads.push(ref.id);
+				const file = this.files.get(ref.id)!;
+				return file.error ? Promise.reject(file.error) : Promise.resolve({
+					version: '1', createdAt: file.at, markdown: `Text of ${ref.id}`, confidence: 90, provider: 'p', model: 'm', imageFileName: '', synced: file.synced === true,
+				} as unknown as ScanFile);
+			},
+			fetchImage: () => Promise.resolve(null),
+			markSynced: (ref) => { this.files.get(ref.id)!.synced = true; return Promise.resolve(); },
+			updateLastSyncTimestamp: (timestamp) => { from = timestamp; },
+			start: () => undefined,
+			stop: () => undefined,
+		};
+	}
+}
+
+const newer = (): SyncError => createSyncError('scan_newer_version', 'Unsupported scan version 9');
+const textOf = (id: string): number => [...vault.text.values()].join('\n').split(`Text of ${id}\n`).length - 1;
+
+describe('Google Drive', () => {
+	it('imports a scan from a newer app after the plugin is updated, and opens nothing else again', async () => {
+		const drive = new Drive();
+		drive.files.set('old', { at: at(8) }).set('future', { at: at(9), error: newer() }).set('later', { at: at(10) });
+		const before = start(drive.connect());
+		await before.run();
+		await before.run();
+
+		expect(textOf('later')).toBe(1);
+		expect(drive.downloads).toEqual(['old', 'future', 'later']);
+		expect(before.state.snapshot.stuck).toEqual([{ fileName: 'future.json', reason: 'scan_newer_version' }]);
+		expect(before.state.lastSyncTimestamp).toBe(at(8));
+
+		// Restarted with a version that can read it.
+		drive.downloads = [];
+		drive.files.get('future')!.error = undefined;
+		const after = start(drive.connect(before.state.lastSyncTimestamp), before.state.lastSyncTimestamp);
+		await after.run();
+
+		expect(textOf('future')).toBe(1);
+		expect(drive.downloads).toEqual(['future']);
+		expect(after.state.snapshot.stuck).toEqual([]);
+		expect(after.state.lastSyncTimestamp).toBe(at(10));
+	});
+
+	it('Retry tries it again in the same session, although newer scans are in', async () => {
+		const drive = new Drive();
+		drive.files.set('bad', { at: at(9), error: createSyncError('schema_mismatch', 'cut off') }).set('later', { at: at(10) });
+		const { state, run, retry } = start(drive.connect());
+		await run();
+		notices = [];
+
+		await retry();
+		expect(notices).toEqual([STRINGS.NOTICE_SYNCING(1), STRINGS.NOTICE_SCAN_UNREADABLE_NAMED('bad.json')]);
+		expect(state.snapshot.stuck).toHaveLength(1);
+
+		drive.files.get('bad')!.error = undefined;
+		await retry();
+		expect(textOf('bad')).toBe(1);
+		expect(textOf('later')).toBe(1);
+		expect(state.snapshot.stuck).toEqual([]);
+		expect(state.lastSyncTimestamp).toBe(at(10));
+	});
+
+	it('forgets one that was deleted, and its progress catches up', async () => {
+		const drive = new Drive();
+		drive.files.set('bad', { at: at(9), error: newer() }).set('later', { at: at(10) });
+		const { state, run, retry } = start(drive.connect());
+		await run();
+		expect(state.lastSyncTimestamp).toBe('');
+		drive.files.delete('bad');
+
+		await run();
+		expect(state.snapshot.stuck).toHaveLength(1); // that listing began after it
+		await retry();
+		expect(state.snapshot.stuck).toEqual([]);
+		expect(state.lastSyncTimestamp).toBe(at(10));
+	});
+
+	it('stays behind the oldest of several', async () => {
+		const drive = new Drive();
+		drive.files.set('a', { at: at(7) }).set('b', { at: at(8), error: newer() }).set('c', { at: at(9) }).set('d', { at: at(10), error: newer() }).set('e', { at: at(11) });
+		const { state, run, retry } = start(drive.connect());
+		await run();
+		expect(state.lastSyncTimestamp).toBe(at(7));
+		drive.files.get('b')!.error = undefined;
+		await retry();
+		expect(state.lastSyncTimestamp).toBe(at(9));
+		expect(state.snapshot.stuck).toEqual([{ fileName: 'd.json', reason: 'scan_newer_version' }]);
+	});
+
+	it.each([
+		['a lost sign-in', createSyncError('token_revoked', 'gone')],
+		['no network', createSyncError('network_timeout', 'timeout')],
+		['a rate limit', createSyncError('rate_limit', 'slow down')],
+	])('%s is not a stuck scan', async (_name, error) => {
+		const drive = new Drive();
+		drive.files.set('a', { at: at(9), error });
+		const { state, run } = start(drive.connect());
+		await run();
+		expect(state.snapshot.stuck).toEqual([]);
+		expect(state.lastSyncTimestamp).toBe('');
+	});
+});
+
+describe('a synced folder', () => {
+	let dir: string;
+	const file = (id: string): string => path.join(dir, `${id}.json`);
+	const good = JSON.stringify({ version: 1, createdAt: at(9), markdown: 'Text of a', confidence: 90, provider: 'p', model: 'm', imageFileName: 'a.jpg' });
+	beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papersync-stuck-')); });
+	afterEach(() => { fs.chmodSync(dir, 0o755); fs.rmSync(dir, { recursive: true, force: true }); });
+
+	it('lists a damaged file until it is written again or deleted', async () => {
+		const { engine, state, run } = start(new FolderBackend(dir));
+		fs.writeFileSync(file('a'), good.slice(0, 40));
+		fs.writeFileSync(file('b'), '{}');
+		await run();
+		expect(state.snapshot.stuck).toEqual([{ fileName: 'a.json', reason: 'schema_mismatch' }, { fileName: 'b.json', reason: 'schema_mismatch' }]);
+
+		fs.writeFileSync(file('a'), good);
+		await run();
+		expect(textOf('a')).toBe(1);
+		expect(state.snapshot.stuck).toEqual([{ fileName: 'b.json', reason: 'schema_mismatch' }]);
+
+		fs.rmSync(file('b'));
+		await run();
+		expect(state.snapshot.stuck).toEqual([]);
+		engine.stop();
+	});
+
+	it('says once that a file cannot be opened, not at every look, and again when asked', async () => {
+		const backend = new FolderBackend(dir);
+		fs.writeFileSync(file('a'), good);
+		const locked = jest.spyOn(backend, 'fetchScan').mockRejectedValue(createSyncError('folder_access', 'EACCES'));
+		const { engine, state, run } = start(backend);
+		const said = (): number => notices.filter((n) => n === STRINGS.NOTICE_FOLDER_ACCESS).length;
+		await run();
+		await run();
+		expect(said()).toBe(1);
+		expect(state.snapshot.stuck).toEqual([{ fileName: 'a.json', reason: 'folder_access' }]);
+		await run(false);
+		expect(said()).toBe(2);
+
+		// A different problem with the same file is news.
+		locked.mockRejectedValue(createSyncError('scan_too_large', '30 MB'));
+		await run();
+		expect(notices).toContain(STRINGS.NOTICE_SCAN_TOO_LARGE);
+		engine.stop();
+	});
+
+	it('Retry reads a file again that did not change', async () => {
+		const backend = new FolderBackend(dir);
+		fs.writeFileSync(file('a'), good);
+		const broken = jest.spyOn(backend, 'fetchScan').mockRejectedValue(createSyncError('schema_mismatch', 'cut off'));
+		const { engine, state, run, retry } = start(backend);
+		await run();
+		broken.mockRestore();
+		await run();
+		expect(state.snapshot.stuck).toHaveLength(1);
+		await retry();
+		expect(textOf('a')).toBe(1);
+		expect(state.snapshot.stuck).toEqual([]);
+		engine.stop();
+	});
+
+	it('a file still in the cloud that turns out damaged is listed then', async () => {
+		const backend = new FolderBackend(dir);
+		fs.writeFileSync(path.join(dir, '.a.json.icloud'), '');
+		const fetchScan = jest.spyOn(backend, 'fetchScan').mockRejectedValue(createSyncError('icloud_offloaded', 'not down yet'));
+		const { engine, state, run } = start(backend);
+		await run();
+		await run();
+		expect(notices.filter((n) => n === STRINGS.NOTICE_SYNCING(1))).toHaveLength(1);
+		expect(state.snapshot.stuck).toEqual([]);
+		fetchScan.mockRejectedValue(createSyncError('schema_mismatch', 'cut off'));
+		await run();
+		await run();
+		expect(state.snapshot.stuck).toEqual([{ fileName: 'a.json', reason: 'schema_mismatch' }]);
+		expect(fetchScan.mock.calls.length).toBeLessThan(8);
+		engine.stop();
+	});
+
+	it('does not call a scan stuck that is in its note but could not be marked', async () => {
+		const backend = new FolderBackend(dir);
+		fs.writeFileSync(file('a'), good);
+		jest.spyOn(backend, 'markSynced').mockRejectedValue(createSyncError('folder_access', 'EROFS'));
+		const { engine, state, run } = start(backend);
+		await run();
+		expect(textOf('a')).toBe(1);
+		expect(state.snapshot.stuck).toEqual([]);
+		engine.stop();
+	});
+});

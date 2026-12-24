@@ -301,6 +301,10 @@ export default class PaperSyncPlugin extends Plugin {
 			logger.info('The Google Drive connection in the vault was made on another computer');
 			this.store.dropConnection(this.settings);
 		} else if (backendType !== 'folder' || isExistingDirectory(folderPath)) {
+			// Older versions moved the saved Drive progress past a scan they could not
+			// read, for good. Listing everything once finds those again. It is only a
+			// listing: scans that a note has are not downloaded.
+			this.settings.lastSyncTimestamp = '';
 			this.store.confirmConnection(this.settings);
 		}
 	}

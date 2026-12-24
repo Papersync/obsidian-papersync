@@ -115,7 +115,7 @@ describe('SyncEngine failure handling across syncs', () => {
 		const T1 = '2026-11-01T10:00:00.000Z';
 		const T2 = '2026-11-01T11:00:00.000Z';
 
-		it('lets the cursor advance past it and notifies once, not on every poll', async () => {
+		it('lets the listing go on past it and notifies once, not on every poll', async () => {
 			const backend = makeBackend();
 			backend.refs = [ref('bad', T1, 'rev1'), ref('good', T2, 'rev1')];
 			backend.failures.set('bad', createSyncError('scan_newer_version', 'Unsupported scan version 9'));
@@ -123,8 +123,11 @@ describe('SyncEngine failure handling across syncs', () => {
 
 			await sync(engine);
 			expect(notices.filter((n) => n === STRINGS.NOTICE_SCAN_NEWER_VERSION_NAMED('bad.json'))).toHaveLength(1);
-			expect(state.lastSyncTimestamp).toBe(T2);
+			// The listing goes on after both; what is saved stays behind the bad one, so a
+			// restart (with a newer plugin) finds it again.
 			expect(backend.updateLastSyncTimestamp).toHaveBeenLastCalledWith(T2);
+			expect(state.lastSyncTimestamp).toBe('');
+			expect(state.snapshot.stuck).toEqual([{ fileName: 'bad.json', reason: 'scan_newer_version' }]);
 
 			// The next polls still list it (e.g. a reload before the cursor was saved):
 			// no new download of it, no new notice.
@@ -155,7 +158,7 @@ describe('SyncEngine failure handling across syncs', () => {
 
 		it('forgets it once a listing no longer has it, and remembers a scan without a revision', async () => {
 			const backend = makeBackend();
-			backend.refs = [ref('bad', T1)];
+			backend.refs = [ref('bad')];
 			backend.failures.set('bad', createSyncError('schema_mismatch', 'not a scan'));
 			const { engine } = engineFor(backend);
 			await sync(engine);
@@ -165,9 +168,9 @@ describe('SyncEngine failure handling across syncs', () => {
 			expect(fetchesOfBad()).toBe(1);
 
 			// Gone from one listing (moved away), back in a later one: tried again.
-			backend.refs = [ref('other', T2)];
+			backend.refs = [ref('other')];
 			await sync(engine);
-			backend.refs = [ref('bad', T1)];
+			backend.refs = [ref('bad')];
 			await sync(engine);
 			expect(fetchesOfBad()).toBe(2);
 			engine.stop();

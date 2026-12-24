@@ -3,6 +3,7 @@ import type { SyncBackend, ScanReference } from '@/sync/sync-backend';
 import { NoteCreator } from '@/notes/note-creator';
 import type { NoteCreatorConfig } from '@/notes/note-creator';
 import type { SyncError, SyncErrorType } from '@/errors/sync-error';
+import { StuckScans } from '@/sync/stuck-scans';
 import type { ScanFile } from '@/validation/scan-file-schema';
 import { ErrorHandler, isSyncError, stateMessageFor } from '@/errors/error-handler';
 import { SyncState } from '@/sync/sync-state';
@@ -21,9 +22,6 @@ const BATCH_SIZE = 10;
 // an on-demand sync folder) and nothing else will rediscover it, the engine runs
 // a quiet sync again on this schedule, staying at the last step until it clears.
 export const RETRY_SCHEDULE_MS = [30_000, 60_000, 120_000, 300_000, 600_000] as const;
-// Failures that come from the scan file itself: reading it again reads the same
-// bytes, so only a changed file is worth another try.
-const PERMANENT_SCAN_ERRORS = new Set<SyncErrorType>(['schema_mismatch', 'scan_newer_version', 'scan_too_large', 'obsidian_version']);
 // Failures that clear once the file or the network comes through: they count as
 // "waiting for download".
 const NETWORK_WAIT_ERRORS = new Set<SyncErrorType>(['icloud_offloaded', 'network_timeout']);
@@ -40,15 +38,12 @@ export class SyncEngine {
 	// Scans whose last failure was a download or network wait, shown as
 	// "waiting for download (N)". Pruned against every listing.
 	private pendingNetwork = new Set<string>();
-	// Scans that failed for a reason inside the file (bad JSON, unsupported
-	// version, too large), by id, with the revision that failed. Their Notice shows
-	// once; the same revision is not fetched again and does not hold the Drive
-	// cursor back, so newer scans keep importing. In memory only: after a reload a
-	// bad file the cursor already passed is not listed again, so it is never retried
-	// and its Notice does not come back. The user saw it once, and the scan can
-	// only import once the phone writes it again as a new file. A bad file still at
-	// or above the cursor is tried (and announced) once more per session.
-	private permanentFailures = new Map<string, string>();
+	// Scans that failed. One that failed for good is not fetched again and does not
+	// hold the listing back, so newer scans keep importing past it.
+	private stuck = new StuckScans();
+	// Where the next Drive listing begins. The saved progress (state.lastSyncTimestamp)
+	// stays behind it while a scan is stuck.
+	private sessionCursor: string;
 	// Background Drive polls that failed in a row.
 	private pollFailures = 0;
 	// Scans this session imported or found already synced. Drive re-lists them on
@@ -95,6 +90,7 @@ export class SyncEngine {
 		this.latePhotos = new LatePhotos(app, backend, this.noteCreator, () => this.active);
 		this.errorHandler = errorHandler;
 		this.state = state;
+		this.sessionCursor = state.lastSyncTimestamp;
 
 		backend.setOnScanDiscovered?.((refs) => {
 			this.sourceUnavailable = false;
@@ -180,7 +176,7 @@ export class SyncEngine {
 			} else {
 				this.retryLater.clear();
 				this.pendingNetwork.clear();
-				this.permanentFailures.clear();
+				this.nothingListed();
 				this.state.recordSyncCompleted(0);
 				if (answer) {
 					new Notice(this.nothingNewNotice());
@@ -220,9 +216,7 @@ export class SyncEngine {
 			for (const id of this.pendingNetwork) {
 				if (!listed.has(id)) {this.pendingNetwork.delete(id);}
 			}
-			for (const id of this.permanentFailures.keys()) {
-				if (!listed.has(id)) {this.permanentFailures.delete(id);}
-			}
+			this.stuck.prune(listed, this.sessionCursor);
 			// Read once per batch so a settings edit cannot change attachment
 			// handling halfway through a scan.
 			const downloadImages = this.noteCreator.config.downloadImages;
@@ -243,7 +237,7 @@ export class SyncEngine {
 			// Announce only scans that will do work: not a re-check of a scan already
 			// waiting for its photo, nor a re-list of one this session already synced.
 			const workCount = unsyncedRefs.filter(
-				(ref) => !this.companionGrace.has(ref.id) && !this.syncedThisSession.has(ref.id) && !this.failedForGood(ref)
+				(ref) => !this.companionGrace.has(ref.id) && !this.syncedThisSession.has(ref.id) && !this.stuck.failedForGood(ref)
 			).length;
 
 			if (remaining > 0) {this.state.setStatus('syncing', remaining);}
@@ -265,7 +259,8 @@ export class SyncEngine {
 			// failed ref lives only in in-memory pendingNetwork (lost on reload). Advancing
 			// to its timestamp would drop it forever. Collect the createdTimes of processed
 			// refs and the earliest failure, then advance to a contiguous high-water mark
-			// (the max success time strictly before any failure) after the loop.
+			// (the max success time strictly before any failure) after the loop
+			// (saveProgress).
 			let earliestFailureTime: string | null = null;
 			// Scans a note already lists are behind us without having been opened.
 			const processedTimes = refs.filter((ref) => ref.imported).flatMap((ref) => ref.createdTime ?? []);
@@ -281,7 +276,7 @@ export class SyncEngine {
 						logger.info('Sync engine stopped mid-batch; leaving the rest for later');
 						break batches;
 					}
-					if (this.failedForGood(ref)) {
+					if (this.stuck.failedForGood(ref)) {
 						// Already announced; it no longer holds the cursor back.
 						if (ref.createdTime) {processedTimes.push(ref.createdTime);}
 						remaining--;
@@ -356,7 +351,8 @@ export class SyncEngine {
 						if (error.retriable) {
 							this.retryLater.add(ref.id);
 						}
-					}, (error) => !manual && this.pendingNetwork.has(ref.id) && NETWORK_WAIT_ERRORS.has(error.type));
+					}, (error) => !manual && (this.stuck.isKnown(ref, error)
+						|| (this.pendingNetwork.has(ref.id) && NETWORK_WAIT_ERRORS.has(error.type))));
 
 					// The error handler already surfaced the failure's notice.
 					if (result === null) {failed++;}
@@ -367,8 +363,13 @@ export class SyncEngine {
 					} else {
 						this.unmarked.delete(ref.id);
 					}
-					if (result === null && gaveUp && !gaveUp.retriable && PERMANENT_SCAN_ERRORS.has(gaveUp.type)) {
-						this.permanentFailures.set(ref.id, ref.revision ?? '');
+					// A scan that is in its note is not stuck, whatever happened to its file.
+					if (gaveUp && !written) {
+						this.stuck.add(ref, gaveUp);
+					} else {
+						this.stuck.delete(ref.id);
+					}
+					if (this.stuck.failedForGood(ref)) {
 						this.pendingNetwork.delete(ref.id);
 						if (ref.createdTime) {processedTimes.push(ref.createdTime);}
 					} else if (result === null || result === 'waiting-image') {
@@ -408,17 +409,8 @@ export class SyncEngine {
 				}
 			}
 
-			// Advance to the newest success that is strictly before the earliest failure.
-			let highWater: string | null = null;
-			for (const t of processedTimes) {
-				if ((earliestFailureTime === null || t < earliestFailureTime) && (highWater === null || t > highWater)) {
-					highWater = t;
-				}
-			}
-			if (highWater !== null) {
-				this.state.advanceTimestamp(highWater);
-				this.backend.updateLastSyncTimestamp?.(highWater);
-			}
+			this.saveProgress(processedTimes, earliestFailureTime);
+			this.state.setStuck(this.stuck.list);
 
 			if (addedTo.length > 0) {
 				showScansAdded(this.app, addedTo);
@@ -454,8 +446,8 @@ export class SyncEngine {
 		if (this.companionGrace.pendingCount > 0) {
 			return STRINGS.NOTICE_WAITING_FOR_DOWNLOAD(this.companionGrace.pendingCount);
 		}
-		return this.permanentFailures.size > 0
-			? STRINGS.NOTICE_NOTHING_NEW_SKIPPED(this.permanentFailures.size)
+		return this.stuck.size > 0
+			? STRINGS.NOTICE_NOTHING_NEW_SKIPPED(this.stuck.size)
 			: this.nothingNewNotice();
 	}
 
@@ -464,8 +456,35 @@ export class SyncEngine {
 		return emptySource ? STRINGS.NOTICE_SOURCE_EMPTY(emptySource) : STRINGS.NOTICE_NOTHING_NEW;
 	}
 
-	private failedForGood(ref: ScanReference): boolean {
-		return this.permanentFailures.get(ref.id) === (ref.revision ?? '');
+	// The next listing begins after the newest scan that is dealt with, but never past
+	// one that is still to be retried (`ceiling`). What is saved stays behind every stuck
+	// scan too: after a restart, or an update of the plugin, it is listed and tried again.
+	private saveProgress(dealtWith: string[], ceiling: string | null): void {
+		const newest = (times: string[]): string => times.reduce((a, b) => (a > b ? a : b), '');
+		const done = ceiling === null ? dealtWith : dealtWith.filter((time) => time < ceiling);
+		const reached = newest(done);
+		if (reached !== '') {
+			this.sessionCursor = reached;
+			this.backend.updateLastSyncTimestamp?.(reached);
+		}
+		const { earliest } = this.stuck;
+		this.state.advanceTimestamp(earliest === null ? this.sessionCursor : newest(done.filter((time) => time < earliest)));
+	}
+
+	// A complete listing without a scan in it.
+	private nothingListed(): void {
+		this.stuck.prune(new Set(), this.sessionCursor);
+		this.saveProgress([], null);
+		this.state.setStuck(this.stuck.list);
+	}
+
+	// Retry in Settings: try every scan that did not import, also those a Drive listing
+	// is past.
+	async retryStuck(): Promise<void> {
+		this.stuck.retryAll();
+		this.sessionCursor = this.state.lastSyncTimestamp;
+		this.backend.updateLastSyncTimestamp?.(this.sessionCursor);
+		await this.forceSyncNow();
 	}
 
 	// A background poll failed (the backend reports only while running, so never
@@ -485,7 +504,7 @@ export class SyncEngine {
 	private handleEmptyPoll(): void {
 		this.pollFailures = 0;
 		this.retryLater.clear();
-		this.permanentFailures.clear();
+		this.nothingListed();
 		if (this.state.status === 'error' || this.pendingNetwork.size > 0) {
 			this.pendingNetwork.clear();
 			this.state.recordSyncCompleted(this.companionGrace.pendingCount);
