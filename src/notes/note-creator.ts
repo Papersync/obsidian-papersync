@@ -285,6 +285,10 @@ export class NoteCreator {
 		const fileManager: Partial<FileManager> = this.app.fileManager;
 		const template = this.obsidianSetting('newFileTemplate')?.trim();
 		if (!template || typeof fileManager.createNewNote !== 'function') {return null;}
+		// Obsidian would choose the next free name ("inbox 1") for a name that is taken in
+		// another case ("Inbox"), and the note would only have to go again.
+		const isTaken = this.vault.getMarkdownFiles().some(({ path }) => path.toLowerCase() === notePath.toLowerCase());
+		if (isTaken || await this.vault.adapter.exists(notePath)) {return null;}
 		let made: TFile;
 		try {
 			// Obsidian says it for every note when there is no such template.

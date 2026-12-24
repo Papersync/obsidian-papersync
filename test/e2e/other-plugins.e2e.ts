@@ -26,6 +26,7 @@ type App = {
 	saveLocalStorage: (key: string, value: unknown) => void;
 	vault: {
 		create: (path: string, text: string) => Promise<unknown>;
+		createBinary: (path: string, data: ArrayBuffer) => Promise<unknown>;
 		createFolder: (path: string) => Promise<unknown>;
 		getAbstractFileByPath: (path: string) => { path: string } | null;
 		read: (file: unknown) => Promise<string>;
@@ -104,6 +105,13 @@ function samples(note: string): Samples {
 			(n) => base(n, '- [ ] '),
 			(n) => base(n, '').replace('```base', '~~~&#98;ase').replace(/```$/, '~~~'),
 		]),
+		// Files of the vault that do something when they are opened (see writeOwnFiles).
+		embeds: named('embed', undefined, [
+			(n) => `![[ByHand/own/${n}]]`,
+			(n) => `![x](ByHand/own/${n}.md)`,
+			(n) => `![[ByHand/own/${n}.base]]`,
+			(n) => `![x](ByHand/own/${n}.base)`,
+		]),
 		pictures: named('picture', undefined, [
 			(n) => `<div style="background:url(${web}/${n})">x</div>`,
 			(n) => `<table background="${web}/${n}"><tr><td>x</td></tr></table>`,
@@ -144,6 +152,19 @@ async function writeNote(name: string, text: string): Promise<void> {
 	}, `ByHand/${name}.md`, text);
 }
 
+// What the samples of embeds name: notes with a Templater command, and Bases with a picture.
+async function writeOwnFiles(names: string[]): Promise<void> {
+	const texts = Object.fromEntries(names.map((name) => {
+		const isBase = name.endsWith('-3') || name.endsWith('-4');
+		return isBase ? [`${name}.base`, base(name, '').split('\n').slice(1, -1).join('\n')] : [`${name}.md`, `<%+* ${js(name)} %>\n`];
+	})) as Record<string, string>;
+	await browser.execute(async (files: Record<string, string>) => {
+		const { vault } = (window as unknown as Page).app;
+		if (!vault.getAbstractFileByPath('ByHand/own')) {await vault.createFolder('ByHand/own');}
+		for (const [file, text] of Object.entries(files)) {await vault.create(`ByHand/own/${file}`, text);}
+	}, texts);
+}
+
 interface Shown { ran: string[]; loaded: string[]; drawn: string[]; text: string; sizes: string[] }
 
 async function open(note: string, view: View): Promise<void> {
@@ -161,7 +182,7 @@ async function show(note: string, view: View, wanted: string[]): Promise<Shown> 
 	await inPage(() => { (window as unknown as Page).ran = []; });
 	await open(note, view);
 	const did = async (): Promise<string[]> => [...new Set([...await inPage(() => (window as unknown as Page).ran), ...seen])].sort();
-	await browser.waitUntil(async () => (await inPage((mode) => (document.querySelector(mode === 'preview' ? '.workspace-leaf.mod-active .markdown-preview-view' : '.workspace-leaf.mod-active .cm-content')?.textContent ?? '').includes('END'), view)),
+	await browser.waitUntil(async () => (await inPage((mode) => (document.querySelector(mode === 'preview' ? '.workspace-leaf.mod-active .markdown-reading-view > .markdown-preview-view' : '.workspace-leaf.mod-active .cm-content')?.textContent ?? '').includes('END'), view)),
 		{ timeout: 10_000, interval: 50, timeoutMsg: `${note} was never shown` });
 	if (wanted.length > 0) {
 		await browser.waitUntil(async () => { const all = await did(); return wanted.every((name) => all.includes(name)); }, { timeout: 8000, interval: 50 }).catch(() => undefined);
@@ -169,10 +190,10 @@ async function show(note: string, view: View, wanted: string[]): Promise<Shown> 
 		await browser.pause(SETTLE_MS);
 	}
 	const { drawn, text, sizes } = await inPage((mode) => {
-		const root = document.querySelector<HTMLElement>(mode === 'preview' ? '.workspace-leaf.mod-active .markdown-preview-view' : '.workspace-leaf.mod-active .cm-content')!;
+		const root = document.querySelector<HTMLElement>(mode === 'preview' ? '.workspace-leaf.mod-active .markdown-reading-view > .markdown-preview-view' : '.workspace-leaf.mod-active .cm-content')!;
 		const found = [...root.querySelectorAll('[class*="block-language-"], .cm-preview-code-block, .dataview:not([class*="inline-field"]), .bases-view, .bases-embed, .js-engine, .mermaid, svg.flowchart, img[src^="http"], [style*="url("], [background], iframe')]
 			.map((el) => `${el.tagName} ${String(el.getAttribute('class'))}`);
-		return { drawn: [...new Set(found)], text: root.innerText, sizes: [...root.querySelectorAll<HTMLElement>('td, pre, .callout, mjx-container, li, a, code, strong, em, del, mark, input, sup')].filter((el) => !el.closest('.metadata-container, .frontmatter')).map((el) => `${el.tagName} ${Math.round(el.getBoundingClientRect().width)}`) };
+		return { drawn: [...new Set(found)], text: root.innerText, sizes: [...root.querySelectorAll<HTMLElement>('td, br, img, pre, .callout, mjx-container, li, a, code, strong, em, del, mark, input, sup')].filter((el) => !el.closest('.metadata-container, .frontmatter')).map((el) => `${el.tagName} ${Math.round(el.getBoundingClientRect().width)}`) };
 	}, view);
 	return { ran: await inPage(() => (window as unknown as Page).ran), loaded: [...new Set(seen)], drawn, text, sizes };
 }
@@ -223,7 +244,9 @@ describe('Scan text next to other plugins', function () {
 		const problems: string[] = [];
 		const join = (list: Sample[]): string => list.map((sample) => sample.text).join('\n\n');
 		const scans = samples(`scan-${round}`);
-		for (const [group, list] of Object.entries(samples(`hand-${round}`))) {
+		const hand = samples(`hand-${round}`);
+		await writeOwnFiles([...hand.embeds!, ...scans.embeds!].map(({ name }) => name));
+		for (const [group, list] of Object.entries(hand)) {
 			const text = join(scans[group]!);
 			const acts = list.filter(({ needs }) => needs === undefined || (needs === 'dataview-js' && withDataviewJs)).map(({ name }) => name);
 			const byHand = `${group}-${round}`;
@@ -323,10 +346,15 @@ describe('Scan text next to other plugins', function () {
 		const page = [
 			'## Groceries, 5 % off', '', '- [ ] milk', '- [x] bread < 2 kg', '  - nested', '1. first', '2. second', '',
 			'*later* **now** ~~done~~ ==important== `x = 5` and x = 5, a < b, 3 <4, <3, "quoted" -> next', '',
-			'> [!note] Decision', '> Ship it.', '', '| Item | Price |', '| :--- | ---: |', '| Tea | $5 |', '| 10% | 3 > 2 |', '',
+			'> [!note] Decision', '> Ship it.', '', '| Item | Price |', '| :--- | ---: |', '| Tea<br>Milk<br />Bread | $5 |', '| 10% | 3 > 2 |', '', '![[ByHand/dot.png|20]] ![dot](ByHand/dot.png)', '',
 			'$E = mc^2$ and $a<b$', '', '$$', 'x', '= \\frac{a}{b}', '$$', '', '```python', 'if a < 3 and b == 4:', '    print("50%")', '```', '',
-			'[the docs](https://a.test/x?y=1&z=2) <https://a.test> [file](<my file.md>) [[Project|the project]] #tag[^1]', '', '[^1]: A footnote.', '', '&lt;b&gt; 1 &lt;br> 2', '', 'END',
+			'[the docs](https://a.test/x?y=1&z=2) https://a.test/?$5=6 <https://a.test> [file](<my file.md>) [[Project|the project]] #tag[^1]', '', '[^1]: A footnote.', '', '&lt;b&gt; 1 &lt;br> 2', '', 'END',
 		].join('\n');
+		await browser.execute(async () => {
+			const canvas = Object.assign(document.createElement('canvas'), { width: 8, height: 8 });
+			const png = await new Promise<Blob>((resolve) => { canvas.toBlob((blob) => resolve(blob!)); });
+			await (window as unknown as Page).app.vault.createBinary('ByHand/dot.png', await png.arrayBuffer());
+		});
 		await writeNote('page', `${page}\n`);
 		await inPage(async () => {
 			const plugin = (window as unknown as Page).app.plugins.plugins['papersync']!;
@@ -339,6 +367,7 @@ describe('Scan text next to other plugins', function () {
 		const after = await show(note, 'preview', []);
 		const body = (text: string): string => plain(text).slice(plain(text).indexOf('Groceries, 5 % off'));
 		expect(body(before.text).length).toBeGreaterThan(200);
+		expect(before.sizes.filter((size) => /^(?:IMG|BR) /.test(size)).length).toBeGreaterThanOrEqual(4);
 		expect(body(after.text)).toBe(body(before.text));
 		expect(after.sizes).toEqual(before.sizes);
 	});

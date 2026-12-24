@@ -549,6 +549,16 @@ describe('NoteCreator', () => {
 			expect(performance.now() - started).toBeLessThan(2000);
 		});
 
+		it.each([['', ''], ['>\n', ''], ['', '> text\n']])('is ready in a moment for a text that repeats the title of the callout of the photo (%j, %j)', async (between, after) => {
+			const title = '> [!abstract]- Source\n';
+			const markdown = `${(title + between).repeat(40_000)}${after}`;
+			const started = performance.now();
+			const content = await renderWithoutPhoto(`{{ps_markdown}}\n\n${title}> ![[{{ps_image_file}}]]\n`, makeScanFile({ markdown }));
+			expect(performance.now() - started).toBeLessThan(2000);
+			// All that goes is the callout that was there for the photo.
+			expect(content.split(title)).toHaveLength(40_001);
+		});
+
 		it('drops a sized embed line and an inline empty embed', async () => {
 			const content = await renderWithoutPhoto('{{ps_markdown}}\n![[{{ps_image_file}}|300]]\nSee ![[{{ps_image_file}}]] here\n');
 

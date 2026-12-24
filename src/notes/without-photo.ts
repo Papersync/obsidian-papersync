@@ -30,10 +30,17 @@ export function renderWithoutPhoto(template: string, context: TemplateContext): 
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i]!;
 		if (CALLOUT_TITLE.test(line) && written.has(line)) {
+			// Up to the first line that is not there for the photo, and no further: a scan can
+			// repeat the title as often as it likes.
 			let end = i + 1;
-			while (QUOTED.test(lines[end] ?? '')) {end++;}
-			const inside = lines.slice(i + 1, end).filter((quoted) => !/^[ \t>]*$/.test(quoted));
-			if (inside.length > 0 && inside.every((quoted) => quoted.includes(PHOTO) && withoutPhoto(quoted) === null)) {
+			let photos = 0;
+			for (; QUOTED.test(lines[end] ?? ''); end++) {
+				const quoted = lines[end]!;
+				if (/^[ \t>]*$/.test(quoted)) {continue;}
+				if (!quoted.includes(PHOTO) || withoutPhoto(quoted) !== null) {photos = 0; break;}
+				photos++;
+			}
+			if (photos > 0) {
 				i = end - 1;
 				continue;
 			}

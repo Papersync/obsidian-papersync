@@ -18,6 +18,8 @@ export class FakeVault {
 	attachmentSetting: string | null = '/';
 	/** Obsidian 1.16's "Default template for new notes". null: an older version without it. */
 	newNoteTemplate: string | null = null;
+	/** Files that Obsidian does not list, or lists under another name. */
+	readonly onDisk = new Set<string>();
 	/** Called right before Obsidian makes a note from it. */
 	beforeNewNote: () => void = () => undefined;
 	/** Obsidian's storage for this vault on this computer. */
@@ -96,7 +98,10 @@ export class FakeVault {
 			getConfig: (key: string) => ({ attachmentFolderPath: this.attachmentSetting, newFileTemplate: this.newNoteTemplate })[key] ?? undefined,
 			getRoot: () => ({ path: '/' }),
 			createFolder: (path: string) => { this.folders.push(path); return Promise.resolve(); },
-			adapter: { stat: (path: string) => Promise.resolve(this.binary.has(path) ? { size: this.binary.get(path)!.byteLength } : null) },
+			adapter: {
+				exists: (path: string) => Promise.resolve(this.files.has(path) || this.onDisk.has(path)),
+				stat: (path: string) => Promise.resolve(this.binary.has(path) ? { size: this.binary.get(path)!.byteLength } : null),
+			},
 			process: (file: TFile, fn: (data: string) => string) => {
 				const next = fn(this.text.get(file.path)!);
 				if (next !== this.text.get(file.path)) { file.stat.mtime = Date.now(); }

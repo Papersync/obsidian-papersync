@@ -111,9 +111,11 @@ was photographed, so Papersync treats it as untrusted before it reaches a note:
   block shows as plain code.
 - Code that starts with `=` or `$=`, which Dataview reads as a query, is broken
   too.
-- HTML is shown as text. Web and mail addresses in angle brackets stay links.
-- Every image that is not a vault file becomes a plain link, so opening a note
-  makes no request.
+- HTML is shown as text, except a line break (`<br>`) in a table. Web and mail
+  addresses in angle brackets stay links.
+- An embed stays only when it names a picture, a sound, a video or a PDF in your
+  vault; a remote image becomes a plain link, and an embedded note, Base or
+  canvas shows as text.
 - All of this looks at the text as it is shown, so another spelling of the same
   characters (`&lt;` or `\<` for `<`) makes no difference.
 - Titles and summaries are escaped to plain text. The provider and model names

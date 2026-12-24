@@ -437,7 +437,8 @@ export class OAuthManager {
 		// Capture the token, then do the LOCAL teardown FIRST so it can never be
 		// delayed by a slow or half-open revoke socket (captive portal, blackhole).
 		// The user-visible disconnect + secret wipe complete immediately; the
-		// best-effort server-side revocation runs afterwards with the captured value.
+		// best-effort server-side revocation runs on its own with the captured value: the
+		// user can pick another storage before Google answers.
 		const token = this.refreshToken;
 		this.credentialGeneration++;
 		this.accessToken = null;
@@ -447,7 +448,7 @@ export class OAuthManager {
 		this.onTokenChange?.('');
 		logger.info('OAuth tokens cleared');
 		if (token) {
-			await this.revokeToken(token);
+			void this.revokeToken(token);
 		}
 	}
 

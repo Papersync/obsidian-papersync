@@ -247,6 +247,70 @@ describe('untrusted scan text: angle brackets', () => {
 	});
 });
 
+describe('untrusted scan text: a line break in a table cell', () => {
+	it.each([
+		'| a<br>b | c<br/>d<br />e |\n| --- | --- |\n| <BR> | f<br> |',
+		'text\r  | a<br>b |',
+		'text\r\n| a<br><br>b',
+		'text\u2028| a<br>b |',
+		'text\u2029| a<br>b |',
+	])('stays (%j)', (md) => {
+		expect(keepInert(md)).toBe(md);
+	});
+
+	// Anywhere else it could open a block of HTML, or stand between two halves of a tag.
+	it.each([
+		['<br>\n[x](<img/src=a>)', `<${Z}br>\n[x](<img/src=a>)`],
+		['| a |\n|---|\n\n<br>\n[x](<img/src=a>)', `| a |\n|---|\n\n<${Z}br>\n[x](<img/src=a>)`],
+		['> <br>\n> [x](<img/src=a>)', `> <${Z}br>\n> [x](<img/src=a>)`],
+		['> | a<br>', `> | a<${Z}br>`],
+		['- | a<br>', `- | a<${Z}br>`],
+		['a | b<br>', `a | b<${Z}br>`],
+		['\t| a<br>', `\t| a<${Z}br>`],
+		['| a\u0085<br>\r<br>', `| a\u0085<br>\r<${Z}br>`],
+		['| <<br>x', `| <<${Z}br>x`],
+		['| &lt;<br>x', `| &lt;<${Z}br>x`],
+		['| <br>% x', `| <${Z}br>% x`],
+		['| <br>&percnt; x', `| <${Z}br>&percnt; x`],
+		['| `<br>= x`', `| \`<${Z}br>= x\``],
+		['| <br>![x]', `| <${Z}br>!${Z}[x]`],
+		['| &lt;br> \\<br>', `| &lt;${Z}br> \\<${Z}br>`],
+		['| <br  > <br a> <br\t/> <b> </br>', `| <${Z}br  > <${Z}br a> <${Z}br\t/> <${Z}b> <${Z}/br>`],
+	])('is text elsewhere (%j)', (md, expected) => {
+		expect(keepInert(md)).toBe(expected);
+	});
+});
+
+describe('untrusted scan text: embeds', () => {
+	it.each([
+		'![[a.png]]', '![[Photos/papersync-1.JPG]]', '![[a.png|300]]', '| ![[a.png\\|300]] |', '![[a.pdf#page=2]]', '![[a b.webp ]]', '![[v1.2.mp4]]', '![[a.svg]]', '![[a.ogg]]',
+		'![x](a.png)', '![x](my%20a.jpeg "t")', '![x](<a.mov>)', '![x](a%2Epng)', '![x](a.pdf#page=2)',
+	])('a picture, a sound, a video or a PDF stays (%j)', (md) => {
+		expect(keepInert(md)).toBe(md);
+	});
+
+	it.each([
+		'![[Dash]]', '![[Dash.md]]', '![[People.base]]', '![[Board.canvas]]', '![[Dash#a.png]]', '![[Dash|a.png]]', '| ![[Dash\\|a.png]] |', '![[Dash.md#x|a.png]]', '![[a.png.md]]', '![[png]]', '![[]]', '![[#a.png]]',
+		'![x](Dash)', '![x](Dash.md)', '![x](People.base)', '![x](Dash%2Emd)', '![x](Dash.md#a.png)', '![x](Dash.md%23a.png)', '![x](Dash%7Ca.png)', '![x]()', '![x](a.html)',
+	])('any other file is only named (%j)', (md) => {
+		expect(keepInert(md)).toBe(md.replace('![', `!${Z}[`));
+	});
+});
+
+describe('untrusted scan text: web addresses', () => {
+	it.each([
+		['[d](https://a.test/?q=1&x=$=1)', '[d](https://a.test/?q=1&x=%24=1)'],
+		['see http://a.test/$=$= and www.a.test/?$=1', 'see http://a.test/%24=%24= and www.a.test/?%24=1'],
+		['<https://a.test/?$=1>', '<https://a.test/?%24=1>'],
+		['https://a.test/?a=$5 $= x', `https://a.test/?a=$5 $${Z}= x`],
+		['`https://a.test`$= x`', `\`https://a.test\`$${Z}= x\``],
+		['https://a.test/&dollar;=1', `https://a.test/&dollar;${Z}=1`],
+		['https://a.test/~~~$=1', `https://a.test/~~~${Z}%24=1`],
+	])('lead to the same place (%j)', (md, expected) => {
+		expect(keepInert(md)).toBe(expected);
+	});
+});
+
 describe('a page as people write them', () => {
 	const pages = [
 		`# Groceries\n\n- [ ] milk, 5 % off\n- [x] bread\n- [>] flour\n  - [ ] < 2 kg\n\n1. first\n2. second\n\n*later* **now** ~~done~~ ==important==`,
@@ -264,7 +328,7 @@ describe('a page as people write them', () => {
 
 describe('a very long scan', () => {
 	const LENGTH = 2 ** 18;
-	it.each(['`', '~', '``` ', '![', '![[', '![[|', '![](', '![]( ', '![](a "', '<', '<a', '](<a', '&lt', '\\', '\n', '> ', '- ', '[', '[a]', '%% ', '$', '=', '` ', '1. '])(
+	it.each(['`', '~', '``` ', '![', '![[', '![[|', '![](', '![]( ', '![](a "', '<', '<a', '](<a', '&lt', '\\', '\n', '> ', '- ', '[', '[a]', '%% ', '$', '=', '` ', '1. ', '|<br>', '| <br>\n', 'https://$=', '![[a.png]]'])(
 		'is ready in a moment (%j)', (part) => {
 			const text = part.repeat(LENGTH / part.length);
 			const started = performance.now();

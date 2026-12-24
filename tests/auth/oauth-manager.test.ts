@@ -188,6 +188,14 @@ describe('OAuthManager', () => {
 			expect(tokenChange).toHaveBeenLastCalledWith('');
 		});
 
+		it('does not wait for the answer of Google', async () => {
+			mockedRequestUrl.mockReturnValueOnce(new Promise(() => undefined) as never);
+			const mgr = new OAuthManager(makePlugin(), 'client-id');
+			mgr.restoreFromToken('refresh-abc');
+			await mgr.disconnect();
+			expect(mockedRequestUrl).toHaveBeenCalledTimes(1);
+		});
+
 		it('still clears locally when the revoke returns a non-2xx status (logged, not thrown)', async () => {
 			mockedRequestUrl.mockResolvedValueOnce({ status: 400 } as never);
 

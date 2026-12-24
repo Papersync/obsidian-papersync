@@ -34,6 +34,12 @@ const FENCE = /([`~])\1{2,}/g;
 // What follows it on its line: the spaces, and as much of the name as a plain one can have.
 const FENCE_NAME = /([^\S\r\n\u2028\u2029]*)([^\r\n\u2028\u2029]{0,20})/y;
 
+// The lines of a table, and the one tag that stays in them: a line break. Markdown has no
+// other way to write one there. At the start of a line it would open a block of HTML.
+const TABLE_LINE = /(?<![^\r\n\u2028\u2029]) *\|[^\r\n\u2028\u2029]*/g;
+const LINE_BREAK = /<br ?\/?>/gi;
+const CELL_BREAK = /(?<!<)<br ?\/?>(?![%=!])/iy;
+
 // What can stand before the first text of a line: spaces, quotes, list markers, boxes and
 // footnote names.
 const LINE_LEAD = /^(?:[^\S\r\n\u2028\u2029]|>|[-*+](?=\s)|\d{1,9}[.)](?=\s)|\[[^\]\r\n]*\]:?)*(?==)/gm;
@@ -43,9 +49,15 @@ const AUTOLINK = /<(?:(?:https?:\/\/|mailto:)[^\s<>`]*|[\w.+-]+@[\w.-]+)>/y;
 // and before the file a link points to. That one reads as a tag only up to a space.
 const LINK_TARGET = /(?<=\](?:\(|:)[ \t]*)<[a-z][a-z\d-]*(?:( )|[^\sa-z\d>-](?!>))/iy;
 
+// A web address, where a zero-width space would lead somewhere else.
+const ADDRESS = /(?:https?:\/\/|www\.)[^\s<>`]*/gi;
+
 // CommonMark's limit for a link label; a longer image text is not parsed.
 const MAX_IMAGE_TEXT = 999;
-const WIKILINK = /\[\[[^[\]\r\n]*\]\]/y;
+const WIKILINK = /\[\[([^[\]\r\n]*)\]\]/y;
+// What Obsidian shows as a picture, a player or a PDF. Any other file (a note, a Base, a
+// canvas) would open in the note, with everything that file does.
+const MEDIA = /\.(?:png|jpe?g|gif|bmp|svg|webp|avif|mp3|wav|m4a|3gp|flac|og[gav]|opus|mp4|webm|mov|mkv|pdf)$/i;
 
 // Longest title and summary a note gets, the limits the app writes them with.
 export const MAX_TITLE_CHARS = 80;
@@ -109,26 +121,32 @@ function inlineDestination(text: string, start: number): string | null {
 	return match ? String(match[1]).replace(/^<(.*)>$/, '$1') : null;
 }
 
-// A target that is a vault file. Markdown decodes backslash escapes and HTML
-// entities in a destination, and Obsidian percent-decoding, so each is undone (or,
+// The path of a target that is a vault file, else null. Markdown decodes backslash escapes
+// and HTML entities in a destination, and Obsidian percent-decoding, so each is undone (or,
 // for entities, refused) before the check. A scheme needs ':', a network path
 // starts with '//' or '\\'; vault paths never hold ':' or '\\'.
-function isVaultTarget(destination: string): boolean {
+function vaultPath(destination: string): string | null {
 	const unescaped = destination.replace(/\\([!-/:-@[-`{-~])/g, '$1');
 	if (/&[#a-z0-9]+;/i.test(unescaped)) {
-		return false;
+		return null;
 	}
 	let decoded: string;
 	try {
 		decoded = decodeURIComponent(unescaped);
 	} catch {
-		return false;
+		return null;
 	}
-	return !/[:\\]/.test(decoded) && !decoded.startsWith('//');
+	return /[:\\]/.test(decoded) || decoded.startsWith('//') ? null : decoded;
 }
 
-// Whether the image whose `[` is at `open` stays an image: an inline image with a
-// vault target, or a wikilink embed (`![[file]]`). Reference and shortcut images
+// Whether an embed names a media file. What follows "#" or "|" is a place in it or a size;
+// in a table the "|" is written "\\|".
+function isMedia(target: string): boolean {
+	return MEDIA.test(target.replace(/\\?[#|][^]*$/, '').trim());
+}
+
+// Whether the image whose `[` is at `open` stays an image: an inline image or a wikilink
+// embed (`![[file]]`) of a media file in the vault. Reference and shortcut images
 // are not kept (their definition can point anywhere), nor is anything unparsed.
 function keepsImage(text: string, open: number, close: number | undefined): boolean {
 	if (close === undefined || close - open - 1 > MAX_IMAGE_TEXT) {
@@ -136,10 +154,11 @@ function keepsImage(text: string, open: number, close: number | undefined): bool
 	}
 	if (text[close + 1] !== '(') {
 		WIKILINK.lastIndex = open;
-		return WIKILINK.test(text) && WIKILINK.lastIndex === close + 1;
+		const target = WIKILINK.exec(text)?.[1];
+		return target !== undefined && WIKILINK.lastIndex === close + 1 && isMedia(target);
 	}
-	const destination = inlineDestination(text, close + 2);
-	return destination !== null && isVaultTarget(destination);
+	const path = vaultPath(inlineDestination(text, close + 2) ?? '');
+	return path !== null && isMedia(path);
 }
 
 // A text as Markdown shows it, and where each of its characters starts in the scan.
@@ -169,26 +188,52 @@ function shownText({ shown: source, starts: from }: ShownText): ShownText {
 	return { shown: parts.join(''), starts };
 }
 
-// Adds to `edits` where the text needs a break as it is shown in `layer`.
-function markBreaks(source: string, { shown, starts }: ShownText, pairs: Map<number, number>, edits: Map<number, string>): void {
-	const breakAt = (index: number): void => { edits.set(starts[index]!, ZERO_WIDTH_SPACE); };
+// A scan, and what is to change in it, by position.
+interface Scan {
+	readonly source: string;
+	readonly pairs: ReadonlyMap<number, number>;
+	/** The "<" of every line break in a table, and the "$" in every web address. */
+	readonly cellBreaks: ReadonlySet<number>;
+	readonly inAddress: ReadonlySet<number>;
+	/** A zero-width space goes in before these. */
+	readonly breaks: Set<number>;
+	/** These characters are written in another way. */
+	readonly instead: Map<number, string>;
+}
+
+// Every place of `inner` within the matches of `outer`.
+function placesIn(text: string, outer: RegExp, inner: RegExp): Set<number> {
+	const places = new Set<number>();
+	for (const { 0: part, index } of text.matchAll(outer)) {
+		for (const match of part.matchAll(inner)) {places.add(index + match.index);}
+	}
+	return places;
+}
+
+// Notes where the scan needs a change, as it is shown in one layer.
+function markBreaks({ source, pairs, cellBreaks, inAddress, breaks, instead }: Scan, { shown, starts }: ShownText): void {
+	const breakAt = (index: number): void => { breaks.add(starts[index]!); };
 
 	// "<%" and "%>", also when the next value in the template would complete the first.
 	for (const { index } of shown.matchAll(/<(?=%|$)|%(?=>)/g)) {breakAt(index + 1);}
 	for (const { index } of shown.matchAll(/<(?=[a-z/!?])/gi)) {
 		const at = starts[index]!;
 		AUTOLINK.lastIndex = LINK_TARGET.lastIndex = at;
-		if (AUTOLINK.test(source)) {continue;}
+		CELL_BREAK.lastIndex = index;
+		if (AUTOLINK.test(source) || (cellBreaks.has(at) && CELL_BREAK.test(shown))) {continue;}
 		const target = LINK_TARGET.exec(source);
 		if (!target) {
 			breakAt(index + 1);
 		} else if (target[1]) {
-			edits.set(at + target[0].length - 1, '%20');
+			instead.set(at + target[0].length - 1, '%20');
 		}
 	}
 	// A query is code that begins with "=" or "$=". A line can also begin with "==", which is
 	// marked text or the line under a title.
-	for (const { index } of shown.matchAll(/\$(?==)/g)) {breakAt(index + 1);}
+	for (const { index } of shown.matchAll(/\$(?==)/g)) {
+		const at = starts[index]!;
+		if (inAddress.has(at)) {instead.set(at, '%24');} else {breakAt(index + 1);}
+	}
 	for (const { index, 0: lead } of shown.matchAll(/`[^\S\r\n]*(?==)/g)) {breakAt(index + lead.length);}
 	for (const { index, 0: lead } of [...shown.matchAll(/`\s*(?==)/g), ...shown.matchAll(LINE_LEAD)]) {
 		if (!source.startsWith('==', starts[index + lead.length])) {breakAt(index + lead.length);}
@@ -210,14 +255,17 @@ function markBreaks(source: string, { shown, starts }: ShownText, pairs: Map<num
 
 /**
  * Scan text that can format, and nothing else. Headings, lists, tables, code, links, math
- * and vault images stay. Not kept: tags that Templater reads, code blocks with a language
- * that is not plain, queries in code, HTML, and every image that is not a vault file.
+ * and media files of the vault stay. Not kept: tags that Templater reads, code blocks with a
+ * language that is not plain, queries in code, HTML, and every other embed.
  */
 export function keepInert(text: string): string {
 	const source = text.replace(/\0/g, '');
-	// By source position: a zero-width space, or "%20" in the place of a space.
-	const edits = new Map<number, string>();
-	const pairs = bracketPairs(source);
+	const breaks = new Set<number>();
+	const instead = new Map<number, string>();
+	const scan: Scan = {
+		source, breaks, instead, pairs: bracketPairs(source),
+		cellBreaks: placesIn(source, TABLE_LINE, LINE_BREAK), inAddress: placesIn(source, ADDRESS, /\$/g),
+	};
 	// A plugin can show a piece of a note as Markdown once more, so what is spelled twice
 	// ("&amp;lt;") counts too.
 	let layer: ShownText = { shown: source, starts: Uint32Array.from({ length: source.length + 1 }, (_, i) => i) };
@@ -225,14 +273,15 @@ export function keepInert(text: string): string {
 		const next = shownText(layer);
 		if (times > 0 && next.shown.length === layer.shown.length) {break;}
 		layer = next;
-		markBreaks(source, layer, pairs, edits);
+		markBreaks(scan, layer);
 	}
 
 	let out = '';
 	let copied = 0;
-	for (const [at, edit] of [...edits].sort(([a], [b]) => a - b)) {
-		out += source.slice(copied, at) + edit;
-		copied = edit === ZERO_WIDTH_SPACE ? at : at + 1;
+	for (const at of [...new Set([...breaks, ...instead.keys()])].sort((a, b) => a - b)) {
+		const other = instead.get(at);
+		out += source.slice(copied, at) + (breaks.has(at) ? ZERO_WIDTH_SPACE : '') + (other ?? '');
+		copied = other === undefined ? at : at + 1;
 	}
 	return out + source.slice(copied);
 }

@@ -105,6 +105,20 @@ it('nor does Obsidian refusing to make the note', async () => {
 	expect(notices).toEqual([STRINGS.NOTICE_NEW_NOTE_TEMPLATE('T')]);
 });
 
+// Obsidian would make "inbox 1" next to it.
+it.each([['Obsidian lists', (vault: FakeVault) => { vault.put('Notes/Inbox.md', 'Mine'); }], ['only the disk has', (vault: FakeVault) => { vault.onDisk.add('Notes/inbox.md'); }]])('makes no second note for a name that %s in another case', async (_name, prepare) => {
+	const { vault, add } = start('T', { 'T.md': 'New note' }, { customFileName: 'inbox' });
+	prepare(vault);
+	const made = jest.fn();
+	vault.beforeNewNote = made;
+	const before = notesIn(vault);
+	await add('scan-1');
+	expect(made).not.toHaveBeenCalled();
+	expect(notesIn(vault)).toEqual([...before, 'Notes/inbox.md']);
+	expect(vault.text.get('Notes/inbox.md')).toContain('Call the plumber');
+	expect(notices).toEqual([]);
+});
+
 it('a note that someone else makes at that moment gets the scan, and no second one stays', async () => {
 	const { vault, add } = start('T', { 'T.md': 'New note' });
 	vault.beforeNewNote = () => { vault.put(NOTE, 'Mine'); };
