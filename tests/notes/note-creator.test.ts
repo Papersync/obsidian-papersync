@@ -542,6 +542,13 @@ describe('NoteCreator', () => {
 			return mockVault.create.mock.calls[0]?.[1] as string;
 		};
 
+		it.each([' ', '\t', '![[|', '`', '> '])('is ready in a moment for a very long text on the line of the photo (%j)', async (part) => {
+			const text = part.repeat(2 ** 18 / part.length);
+			const started = performance.now();
+			await renderWithoutPhoto('{{ps_markdown}} ![[{{ps_image_file}}]]', makeScanFile({ markdown: `a\0papersync-photo\0${text}b` }));
+			expect(performance.now() - started).toBeLessThan(2000);
+		});
+
 		it('drops a sized embed line and an inline empty embed', async () => {
 			const content = await renderWithoutPhoto('{{ps_markdown}}\n![[{{ps_image_file}}|300]]\nSee ![[{{ps_image_file}}]] here\n');
 

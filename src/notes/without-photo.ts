@@ -1,15 +1,15 @@
 import { renderTemplate } from '@/notes/template-engine';
 import type { TemplateContext } from '@/notes/template-engine';
 
-// Stands in for the photo's path while a template is rendered. A scan text that
-// contained it would only be naming its own photo.
+// Stands in for the photo's path while a template is rendered. Scan text never holds it:
+// keepInert takes the zero characters out.
 const PHOTO = '\u0000papersync-photo\u0000';
 
 // With no photo, the line that embeds it would be a broken `![[]]`. That whole line
 // goes (with any callout, list or task marker, and a size or alias in it); an embed
 // inside other text goes on its own.
 const EMBED_LINE = /^[ \t]*(?:>[ \t]*)*(?:(?:[-*+]|\d+[.)])[ \t]*(?:\[.\][ \t]*)?)?!\[\[(?:\|[^\]\n]*)?\]\][ \t]*\r?$/;
-const INLINE_EMBED = /[ \t]*!\[\[(?:\|[^\]\n]*)?\]\]/g;
+const INLINE_EMBED = /(?<![ \t])[ \t]*!\[\[(?:\|[^\]\n]*)?\]\]/g;
 const QUOTED = /^[ \t]*>/;
 const CALLOUT_TITLE = /^[ \t]*>[ \t]*\[!/;
 

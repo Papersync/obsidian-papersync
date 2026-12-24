@@ -1,4 +1,4 @@
-import { escapeMetadataValue, escapePlainText, neutralizeMarkdown } from '@/notes/untrusted-text';
+import { escapeMetadataValue, escapePlainText, keepInert } from '@/notes/untrusted-text';
 
 export interface TemplateContext {
 	ps_scan_date: string;
@@ -53,7 +53,7 @@ export function renderTemplate(template: string, context: TemplateContext): stri
 			case 'ps_model':
 				return escapeMetadataValue(value);
 			case 'ps_markdown':
-				return neutralizeMarkdown(value);
+				return keepInert(value);
 			default:
 				return value;
 		}

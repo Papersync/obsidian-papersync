@@ -68,7 +68,8 @@ export const momentOf = moment as unknown as (date: Date) => {
 // Periodic Notes write them. The alternation lists longer tokens first (MMMM
 // before MMM before MM before M), so "MMMM" is the month name, never "MM" twice.
 const DATE_TOKEN = /YYYY|YY|MMMM|MMM|MM|M|dddd|ddd|DD|D/g;
-const ALL_DATE_TOKENS = /^(?:YYYY|YY|MMMM|MMM|MM|M|dddd|ddd|DD|D)+$/;
+// The same runs of letters, each readable in one way only, so a long one is quick too.
+const ALL_DATE_TOKENS = /^(?:YY|M|D|(?:d{3,4}|d{6,})(?!d))+$/;
 
 export function formatDateWithPattern(date: Date, pattern: string): string {
 	const at = momentOf(date);

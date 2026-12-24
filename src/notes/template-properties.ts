@@ -1,7 +1,7 @@
 import { getFrontMatterInfo } from 'obsidian';
 import { noteProperties } from '@/notes/scan-records';
 import type { TemplateContext } from '@/notes/template-engine';
-import { flattenLine, neutralizeTemplater } from '@/notes/untrusted-text';
+import { flattenLine, keepInert } from '@/notes/untrusted-text';
 
 const PLACEHOLDER = /\{\{(\w+)\}\}/g;
 const HELD = /papersync-value-(\w+)-/g;
@@ -18,7 +18,7 @@ export interface SplitTemplate {
 function fill(text: string, context: TemplateContext): unknown {
 	const values = new Map(Object.entries(context) as Array<[string, string | number]>);
 	if (text === 'papersync-value-ps_confidence-') {return context.ps_confidence;}
-	return text.replace(HELD, (_match, name: string) => neutralizeTemplater(flattenLine(String(values.get(name) ?? `{{${name}}}`))));
+	return text.replace(HELD, (_match, name: string) => keepInert(flattenLine(String(values.get(name) ?? `{{${name}}}`))));
 }
 
 // Whether a template opens with properties is decided by the template alone, before any
