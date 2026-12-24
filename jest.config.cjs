@@ -10,6 +10,8 @@ module.exports = {
 	// The shared contract is ESM-only; transform its JS for Jest's CJS runner.
 	transformIgnorePatterns: ['/node_modules/(?!@papersync/scan-format/)'],
 	roots: ['<rootDir>/tests'],
+	// Tests with a real folder take as long as the disk does.
+	testTimeout: 30_000,
 	coverageProvider: 'v8',
 	collectCoverageFrom: [
 		'src/**/*.ts',
