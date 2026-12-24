@@ -214,9 +214,9 @@ describe('NoteCreator', () => {
 		const note = existingNote('# Earlier\n');
 		frontmatter.set(NOTE, { 'papersync-scans': ['scan-dup'] });
 
-		const path = await creator.createOrAppend(makeScanFile(), new ArrayBuffer(10), 'scan-dup');
+		const result = await creator.createOrAppend(makeScanFile(), new ArrayBuffer(10), 'scan-dup');
 
-		expect(path).toBe(NOTE);
+		expect(result).toEqual({ path: NOTE, added: false });
 		expect(mockVault.process).not.toHaveBeenCalled();
 		expect(note.written()).toBe('# Earlier\n');
 		expect(frontmatter.get(NOTE)).toEqual({ 'papersync-scans': ['scan-dup'] });
@@ -497,9 +497,10 @@ describe('NoteCreator', () => {
 		const imageData = new ArrayBuffer(10);
 
 		try {
-			await expect(creator.createOrAppend(scan, imageData, 'scan-race')).resolves.toBe(
-				'PaperSync/2026-04-12.md'
-			);
+			await expect(creator.createOrAppend(scan, imageData, 'scan-race')).resolves.toEqual({
+				path: 'PaperSync/2026-04-12.md',
+				added: true,
+			});
 			expect(mockVault.create).toHaveBeenCalled();
 		} finally {
 			mockVault.createFolder.mockReset().mockResolvedValue(undefined);

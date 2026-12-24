@@ -67,4 +67,24 @@ describe('PaperSyncPlugin.resolveScanDestination', () => {
 		expect(plugin.settings.saveTo).toBe('custom');
 		expect(plugin.saveData).not.toHaveBeenCalled();
 	});
+
+	it('shows the same choice before anything is connected, without saving it', async () => {
+		const plugin = makePlugin({ enabled: true, instance: { options: { folder: 'Daily' } } }, periodicDaily);
+
+		const shown = plugin.scanDestination();
+
+		expect(shown).toEqual({ saveTo: 'custom', customFolder: 'Journal/Daily', customFileName: 'YYYY-MM-DD dddd' });
+		expect(plugin.settings.saveTo).toBe('');
+		expect(plugin.saveData).not.toHaveBeenCalled();
+
+		await plugin.resolveScanDestination();
+		expect(plugin.settings).toMatchObject(shown);
+	});
+
+	it('shows a choice already made as it is', () => {
+		const plugin = makePlugin({ enabled: true }, periodicDaily, 'custom');
+		plugin.settings.customFolder = 'Inbox';
+
+		expect(plugin.scanDestination()).toEqual({ saveTo: 'custom', customFolder: 'Inbox', customFileName: 'YYYY-MM-DD' });
+	});
 });

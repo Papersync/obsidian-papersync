@@ -72,14 +72,17 @@ function makeDrive(): {
 	return { backend, syncedIds, photoArrived, refs };
 }
 
+// createdAt is 2026-10-17, so that is the note's name.
+const ADDED_ONE = `${STRINGS.NOTICE_ADDED_TO_NOTE(1)}2026-10-17`;
+
 describe('syncing notice counts only scans that will do work', () => {
 	let notices: string[];
 	beforeEach(() => {
 		jest.useFakeTimers();
 		jest.setSystemTime(T0 + 10_000);
 		notices = [];
-		jest.spyOn(obsidian, 'Notice').mockImplementation(function (msg: string) {
-			notices.push(msg);
+		jest.spyOn(obsidian, 'Notice').mockImplementation(function (msg: string | DocumentFragment) {
+			notices.push(typeof msg === 'string' ? msg : (msg.textContent ?? ''));
 		} as never);
 		Object.defineProperty(window.navigator, 'onLine', { value: true, configurable: true });
 	});
@@ -101,7 +104,7 @@ describe('syncing notice counts only scans that will do work', () => {
 		const { engine } = engineFor(backend);
 		await engine.forceSyncNow({ quiet: true }); // first sight: real work
 		expect(syncing()).toEqual([STRINGS.NOTICE_SYNCING(2)]);
-		expect(notices).toContain(STRINGS.NOTICE_SYNC_COMPLETE(1));
+		expect(notices).toContain(ADDED_ONE);
 		notices = [];
 		for (let poll = 1; poll <= 9; poll++) {
 			jest.setSystemTime(T0 + 10_000 + poll * 30_000);
@@ -112,7 +115,7 @@ describe('syncing notice counts only scans that will do work', () => {
 		photoArrived.value = true;
 		await engine.forceSyncNow({ quiet: true });
 		expect(syncing()).toEqual([]);
-		expect(notices).toEqual([STRINGS.NOTICE_SYNC_COMPLETE(1)]);
+		expect(notices).toEqual([ADDED_ONE]);
 		expect(backend.markSynced).toHaveBeenCalledTimes(2);
 		engine.stop();
 	});
@@ -124,7 +127,7 @@ describe('syncing notice counts only scans that will do work', () => {
 		notices = [];
 		jest.setSystemTime(T0 + 300_000);
 		await engine.forceSyncNow({ quiet: true });
-		expect(notices).toEqual([STRINGS.NOTICE_SYNC_COMPLETE(1)]);
+		expect(notices).toEqual([ADDED_ONE]);
 		engine.stop();
 	});
 
@@ -135,7 +138,7 @@ describe('syncing notice counts only scans that will do work', () => {
 		notices = [];
 		refs.push({ id: 'fresh', jsonPath: 'jf', imagePath: 'if', createdTime: new Date(T0 + 5000).toISOString() });
 		await engine.forceSyncNow({ quiet: true });
-		expect(notices).toEqual([STRINGS.NOTICE_SYNCING(1), STRINGS.NOTICE_SYNC_COMPLETE(1)]);
+		expect(notices).toEqual([STRINGS.NOTICE_SYNCING(1), ADDED_ONE]);
 		engine.stop();
 	});
 
@@ -179,6 +182,23 @@ describe('syncing notice counts only scans that will do work', () => {
 		const { engine } = engineFor(backend);
 		await engine.forceSyncNow();
 		expect(notices).toEqual([STRINGS.NOTICE_SYNCING(1), STRINGS.NOTICE_FOLDER_ACCESS]);
+		engine.stop();
+	});
+
+	it('a scan the note already holds is not announced as added again', async () => {
+		const { backend, refs } = makeDrive();
+		refs.splice(0, 1);
+		const note = Object.assign(new obsidian.TFile(), { path: 'PaperSync/2026-10-17.md' });
+		const holding = {
+			...app,
+			vault: { ...app.vault, getAbstractFileByPath: () => note },
+			metadataCache: { getFileCache: () => ({ frontmatter: { 'papersync-scans': ['newer'] } }) },
+		};
+		const state = new SyncState('');
+		const engine = new SyncEngine(backend, holding as unknown as obsidian.App, { ...noteConfig, downloadImages: false }, new ErrorHandler(), state);
+		await engine.forceSyncNow();
+		expect(notices).toEqual([STRINGS.NOTICE_SYNCING(1), STRINGS.NOTICE_NOTHING_NEW]);
+		expect(backend.markSynced).toHaveBeenCalledTimes(1);
 		engine.stop();
 	});
 });

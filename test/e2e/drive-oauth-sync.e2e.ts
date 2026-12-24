@@ -788,4 +788,33 @@ describe('Drive OAuth + sync against fake Google', function () {
 		expect(fake.downloadsOf(bad.jsonId)).toHaveLength(1);
 		expect(await noticesContaining(`"drive-future-${stamp}.json" yet: a newer Papersync app made it`)).toBe(1);
 	});
+
+	it('names the connected account, and says when it holds no Papersync folder', async function () {
+		fake.emptyDrive();
+		await seedConnectedState();
+		await setSettings({ lastSyncTimestamp: '' });
+		await reloadPlugin();
+		await triggerSyncNow();
+		await browser.waitUntil(async () => (await noticesContaining('no Papersync folder in this account yet')) === 1, {
+			timeout: 15000, interval: 250, timeoutMsg: 'Sync now never said that this account has no Papersync folder',
+		});
+
+		await openPluginSettings();
+		const row = async (): Promise<string> => browser.execute(() =>
+			(document.querySelector('.papersync-storage-active') as HTMLElement | null)?.innerText ?? '');
+		await browser.waitUntil(async () => (await row()).includes('✓ Google Drive (sam@example.com)'), {
+			timeout: 10000, interval: 250, timeoutMsg: `Settings never named the account: ${await row()}`,
+		});
+		expect(await row()).toContain('No Papersync folder in this account yet. Scan a page in the app using this same account.');
+
+		// The first scan from that account clears the message.
+		const base = `drive-first-${isoStamp()}`;
+		fake.seedScan(base, scanBody(base, '# First scan of this account'), MINIMAL_JPEG);
+		await triggerSyncNow();
+		await focusSettingsUI();
+		await browser.waitUntil(async () => (await row()).includes('Synced. Last sync'), {
+			timeout: 15000, interval: 250, timeoutMsg: 'Settings kept saying the account is empty',
+		});
+		await closeSettings();
+	});
 });

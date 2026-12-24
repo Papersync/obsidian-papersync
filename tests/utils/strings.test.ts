@@ -10,9 +10,10 @@ describe('STRINGS template functions', () => {
 		expect(STRINGS.NOTICE_SYNCING(1)).toBe('Papersync: syncing 1 scan\u2026');
 	});
 
-	it('NOTICE_SYNC_COMPLETE names the plugin and pluralises the synced count', () => {
-		expect(STRINGS.NOTICE_SYNC_COMPLETE(12)).toBe('Papersync: synced 12 new notes');
-		expect(STRINGS.NOTICE_SYNC_COMPLETE(1)).toBe('Papersync: synced 1 new note');
+	it('counts the scans added, not the notes', () => {
+		expect(STRINGS.NOTICE_ADDED_TO_NOTE(1)).toBe('Papersync: added 1 scan to ');
+		expect(STRINGS.NOTICE_ADDED_TO_NOTE(3)).toBe('Papersync: added 3 scans to ');
+		expect(STRINGS.NOTICE_ADDED_TO_NOTES(3, 2)).toBe('Papersync: added 3 scans to 2 notes. ');
 	});
 
 	it('NOTICE_NOTHING_NEW names the plugin', () => {
@@ -48,5 +49,15 @@ describe('STRINGS template functions', () => {
 
 	it('SETTINGS_FOLDER_MISSING_TITLE names the missing folder, not its path', () => {
 		expect(STRINGS.SETTINGS_FOLDER_MISSING_TITLE('Papersync')).toBe('\u26A0 Your Papersync folder "Papersync" is missing');
+	});
+
+	it('names the connected Google account once it is known', () => {
+		expect(STRINGS.SETTINGS_GOOGLE_DRIVE(null)).toBe('✓ Google Drive');
+		expect(STRINGS.SETTINGS_GOOGLE_DRIVE('sam@example.com')).toBe('✓ Google Drive (sam@example.com)');
+	});
+
+	it('says the same about an empty source in Settings and after Sync now', () => {
+		expect(STRINGS.NOTICE_SOURCE_EMPTY('folder_no_scans')).toBe('Papersync: no scans in this folder yet. Check that the app saves to this same folder.');
+		expect(STRINGS.SETTINGS_SOURCE_EMPTY('folder_no_scans')).toBe('No scans in this folder yet. Check that the app saves to this same folder.');
 	});
 });

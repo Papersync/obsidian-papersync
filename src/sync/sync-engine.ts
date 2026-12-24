@@ -9,6 +9,7 @@ import { SyncState } from '@/sync/sync-state';
 import { isOnline } from '@/utils/platform';
 import { logger } from '@/utils/logger';
 import { STRINGS } from '@/utils/strings';
+import { showScansAdded } from '@/ui/added-notice';
 
 import { CompanionGrace, COMPANION_GRACE_MS } from '@/sync/companion-grace';
 import type { GraceOverrideSupplier } from '@/sync/companion-grace';
@@ -72,7 +73,7 @@ export class SyncEngine {
 
 	constructor(
 		backend: SyncBackend,
-		app: App,
+		private readonly app: App,
 		noteConfig: NoteCreatorConfig,
 		errorHandler: ErrorHandler,
 		state: SyncState,
@@ -95,6 +96,7 @@ export class SyncEngine {
 			failed: (err) => this.handlePollFailure(err),
 			succeeded: () => this.handleEmptyPoll(),
 		});
+		backend.setOnSourceEmpty?.((empty) => this.state.setEmptySource(empty));
 		backend.setOnUnavailable?.((error) => {
 			this.sourceUnavailable = true;
 			logger.error(`Sync source unavailable: ${error.message}`);
@@ -163,7 +165,7 @@ export class SyncEngine {
 				this.permanentFailures.clear();
 				this.state.recordSyncCompleted(0);
 				if (!quiet) {
-					new Notice(STRINGS.NOTICE_NOTHING_NEW);
+					new Notice(this.nothingNewNotice());
 				}
 			}
 		} catch (err) {
@@ -230,7 +232,8 @@ export class SyncEngine {
 				new Notice(STRINGS.NOTICE_SYNCING(workCount));
 			}
 
-			let synced = 0;
+			// The note each imported scan went into, in import order.
+			const addedTo: string[] = [];
 			// Scans that failed in this pass (each already announced by name or reason).
 			let failed = 0;
 			// The persisted cursor must never advance up to OR past the earliest FAILED
@@ -289,7 +292,8 @@ export class SyncEngine {
 								this.pendingNetwork.delete(ref.id);
 								return 'waiting-image';
 							}
-							await this.noteCreator.createOrAppend(scanFile, imageData, ref.id);
+							const note = await this.noteCreator.createOrAppend(scanFile, imageData, ref.id);
+							if (note.added) {addedTo.push(note.path);}
 							written = scanFile;
 							await this.backend.markSynced(ref, scanFile);
 							this.pendingNetwork.delete(ref.id);
@@ -344,9 +348,6 @@ export class SyncEngine {
 							processedTimes.push(ref.createdTime);
 						}
 					}
-					if (result === 'synced') {
-						synced++;
-					}
 					// The source went away while this item was in flight: the rest cannot
 					// be fetched, and a progress update would overwrite the error the
 					// backend just reported. What finished still counts (cursor below).
@@ -374,8 +375,8 @@ export class SyncEngine {
 				this.backend.updateLastSyncTimestamp?.(highWater);
 			}
 
-			if (synced > 0) {
-				new Notice(STRINGS.NOTICE_SYNC_COMPLETE(synced));
+			if (addedTo.length > 0) {
+				showScansAdded(this.app, addedTo);
 			}
 
 			if (this.sourceUnavailable) {
@@ -388,7 +389,7 @@ export class SyncEngine {
 				// A manual Sync now that imported nothing still answers the user: scans
 				// waiting for their photo, files skipped for good in an earlier pass, or
 				// nothing new. A failure in this pass already showed its own notice.
-				if (manual && synced === 0 && failed === 0) {
+				if (manual && addedTo.length === 0 && failed === 0) {
 					new Notice(this.nothingImportedNotice());
 				}
 			}
@@ -406,7 +407,12 @@ export class SyncEngine {
 		}
 		return this.permanentFailures.size > 0
 			? STRINGS.NOTICE_NOTHING_NEW_SKIPPED(this.permanentFailures.size)
-			: STRINGS.NOTICE_NOTHING_NEW;
+			: this.nothingNewNotice();
+	}
+
+	private nothingNewNotice(): string {
+		const { emptySource } = this.state;
+		return emptySource ? STRINGS.NOTICE_SOURCE_EMPTY(emptySource) : STRINGS.NOTICE_NOTHING_NEW;
 	}
 
 	private failedForGood(ref: ScanReference): boolean {

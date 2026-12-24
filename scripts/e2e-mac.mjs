@@ -12,6 +12,7 @@ const MAC_ONLY = {
 	'icloud-real': 'a real iCloud Drive folder, and files that macOS moved off the disk',
 	'watcher-import': 'macOS reports changes in a folder in its own way',
 	'folder-backend': 'macOS does not report a watched folder that is deleted; Settings as a window of its own',
+	'added-notice': 'which window macOS brings to the front',
 };
 
 if (process.platform !== 'darwin') {

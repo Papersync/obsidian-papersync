@@ -31,9 +31,7 @@ Snap a handwritten page with the [Papersync app](https://papersync.ai), and it l
 ## Setup
 
 1. In the app, choose where scans go: Google Drive, or a synced folder (iCloud Drive, Dropbox, OneDrive, Syncthing).
-2. In the plugin settings, connect the same place.
-
-Scans waiting there import right away. Edit the template first if you want a different layout.
+2. In the plugin settings, check **Save scans to** and the template, then connect the same place. Scans waiting there import right away.
 
 ## Privacy
 

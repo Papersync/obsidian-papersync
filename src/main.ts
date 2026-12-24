@@ -19,6 +19,7 @@ import { GOOGLE_CLIENT_ID, OAUTH_TOKEN_SECRET_ID } from '@/config';
 import { getDailyNotesConfig } from '@/utils/daily-notes';
 import { readPeriodicDailySettings } from '@/utils/periodic-notes';
 import { firstSetupDestination } from '@/notes/scan-destination';
+import type { ScanDestination } from '@/notes/scan-destination';
 import { createFakeScanOnDrive } from '@/utils/dev-tools';
 
 // Set by esbuild `define` (esbuild.config.mjs): true only for `npm run dev`.
@@ -228,13 +229,23 @@ export default class PaperSyncPlugin extends Plugin {
 		void this.startSync();
 	}
 
-	// First setup (and Reset settings): choose where scans go, once. Periodic
-	// Notes' daily folder and format when it is on (copied once, never followed);
-	// else the daily note when core Daily notes is on; else the Papersync defaults.
+	// Where scans go: the saved choice, or, until there is one, the best guess.
+	// Periodic Notes' daily folder and format when it is on (copied once, never
+	// followed); else the daily note when core Daily notes is on; else the Papersync
+	// defaults. Settings shows the guess before any storage is connected, so the
+	// user sees it, and can change it, before the first import.
+	scanDestination(): ScanDestination {
+		const { saveTo, customFolder, customFileName } = this.settings;
+		return saveTo
+			? { saveTo, customFolder, customFileName }
+			: firstSetupDestination(getDailyNotesConfig(this.app), readPeriodicDailySettings(this.app));
+	}
+
+	// Saves the guess once sync starts (first setup, and after Reset settings).
 	async resolveScanDestination(): Promise<void> {
 		if (this.settings.saveTo) {return;}
 
-		const dest = firstSetupDestination(getDailyNotesConfig(this.app), readPeriodicDailySettings(this.app));
+		const dest = this.scanDestination();
 		Object.assign(this.settings, dest);
 		await this.saveSettings();
 		logger.info(`Scan destination resolved to ${dest.saveTo} ("${dest.customFolder}" / "${dest.customFileName}")`);
@@ -270,6 +281,11 @@ export default class PaperSyncPlugin extends Plugin {
 		await this.saveSettings();
 		await this.startSync();
 		return 'connected';
+	}
+
+	// The connected Google account's address, for Settings (null: not known).
+	async googleAccountEmail(): Promise<string | null> {
+		return await this.driveBackend?.accountEmail() ?? null;
 	}
 
 	async disconnectGoogle(): Promise<void> {
