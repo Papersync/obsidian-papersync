@@ -1,10 +1,11 @@
-// npm run test:e2e:docker [-- --spec <file> ...] [--obsidian earliest|latest] [--per-row <n>]
+// npm run test:e2e:docker [-- --spec <file> ...] [--obsidian earliest|latest] [--per-row <n>] [--coverage]
 //
 // The E2E suite in Linux containers: no window opens on this computer and nothing in this
 // folder changes, except e2e-results/ (one log per container, a picture of every red test).
 // Each container has its own display, vault and temp folder, and takes a share of the spec
 // files for one Obsidian version. The latest row runs in Los Angeles time, as in CI: which day a
 // scan belongs to is a question of the user's own clock. Only containers started here are ever stopped.
+// --coverage: a build that counts which lines run (scripts/coverage), into e2e-results/coverage/.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -22,6 +23,7 @@ const { values } = parseArgs({ options: {
 	spec: { type: 'string', multiple: true, default: [] },
 	obsidian: { type: 'string' },
 	'per-row': { type: 'string', default: '3' },
+	coverage: { type: 'boolean', default: false },
 } });
 const rows = values.obsidian === undefined ? ['earliest', 'latest'] : [values.obsidian];
 const perRow = Number(values['per-row']);
@@ -85,7 +87,8 @@ function run({ name, row, specs: mine }) {
 	const from = Date.now();
 	const file = fs.createWriteStream(log);
 	const child = spawn('docker', container(name, [
-		'--env', `OBSIDIAN_E2E_ROW=${row}`, '--env', 'OBSIDIAN_E2E_OUT=/out', '--env', `TZ=${row === 'latest' ? 'America/Los_Angeles' : 'UTC'}`, IMAGE, ...mine.flatMap((spec) => ['--spec', `./test/e2e/${spec}`]),
+		'--env', `OBSIDIAN_E2E_ROW=${row}`, '--env', 'OBSIDIAN_E2E_OUT=/out', '--env', `TZ=${row === 'latest' ? 'America/Los_Angeles' : 'UTC'}`,
+		...(values.coverage ? ['--env', 'PAPERSYNC_COVERAGE=/out/coverage'] : []), IMAGE, ...mine.flatMap((spec) => ['--spec', `./test/e2e/${spec}`]),
 	], ['--volume', `${out}:/out`]), { stdio: ['ignore', 'pipe', 'pipe'] });
 	child.stdout.pipe(file);
 	child.stderr.pipe(file);

@@ -146,11 +146,21 @@ jobs:
           OBSIDIAN_E2E_ROW: earliest
 
       # In the time of a real user, not in UTC: which day a scan belongs to, and the time in
-      # its heading, are a question of the clock on the wall.
+      # its heading, are a question of the clock on the wall. The same production build, with
+      # counters in it: which lines run is measured on the way (scripts/coverage).
       - name: Run E2E tests, latest Obsidian, in Los Angeles time
         if: ${{ !cancelled() }}
-        run: npx wdio run ./wdio.conf.mts
+        run: |
+          node esbuild.config.mjs production
+          npx wdio run ./wdio.conf.mts
         env:
+          PAPERSYNC_COVERAGE: ${{ github.workspace }}/e2e-results/coverage
           DISPLAY: ':99'
           OBSIDIAN_E2E_ROW: latest
           TZ: America/Los_Angeles
+
+      # About half a minute: the unit tests with the same counters, then both together.
+      - name: The coverage badge says no more than what runs
+        run: |
+          node scripts/coverage/run.mjs --unit
+          node scripts/coverage/run.mjs --report

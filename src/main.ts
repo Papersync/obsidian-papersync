@@ -142,6 +142,7 @@ export default class PaperSyncPlugin extends Plugin {
 
 		// Build-time constant (esbuild `define`): false in production, so the
 		// minifier drops this block and, with it, src/utils/dev-tools.ts.
+		/* istanbul ignore if: not in what ships */
 		if (__DEV_MODE__) {
 			this.addCommand({
 				id: 'dev-fake-scan',

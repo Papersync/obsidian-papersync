@@ -20,12 +20,17 @@ ${dependencyNotices}
 
 const prod = (process.argv[2] === "production");
 
+// Only for npm run coverage:all, never for a release: counts which lines run.
+const { PAPERSYNC_COVERAGE: coverageDir } = process.env;
+const plugins = coverageDir ? [(await import('./scripts/coverage/counters.cjs')).default.esbuildPlugin(coverageDir)] : [];
+
 const context = await esbuild.context({
 	banner: {
 		js: banner,
 	},
 	entryPoints: ["src/main.ts"],
 	bundle: true,
+	plugins,
 	alias: {
 		"@": "./src",
 	},

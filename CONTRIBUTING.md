@@ -16,6 +16,7 @@ npm run test:coverage  # unit tests plus the 100% coverage gate CI enforces
 npm run test:e2e       # end-to-end tests against real Obsidian (downloads it on first run)
 npm run test:e2e:docker  # the same in Linux containers (Docker): no window opens; -- --spec <file> for one
 npm run test:e2e:mac     # the few of them that show something only on a Mac
+npm run coverage:all     # which lines the unit and the E2E tests run together (Docker), about 5 minutes
 npm run build          # production build
 ```
 
