@@ -197,8 +197,11 @@ export default class PaperSyncPlugin extends Plugin {
 	// note with a half-typed template or into a half-typed folder, then mark the
 	// scan synced for good.
 	commitSettings(): void {
+		const savedPhotos = this.committed.downloadImages;
 		Object.assign(this.committed, this.settings, this.store.heldValues);
 		this.driveBackend?.reschedule();
+		// Nothing waits for its photo any more: the text goes in now, not at the next look.
+		if (savedPhotos && !this.committed.downloadImages) {void this.syncEngine?.forceSyncNow({ quiet: true });}
 	}
 
 	// A finished edit: used from the next scan on, and shared with the vault. Another

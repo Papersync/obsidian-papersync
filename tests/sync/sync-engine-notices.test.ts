@@ -48,7 +48,7 @@ const noteConfig = {
 // A Drive-like backend: `waiting` has no photo yet, `newer` imports on first sight
 // and is re-listed (already synced) on every later poll because the cursor is held.
 function makeDrive(): {
-	backend: SyncBackend & { companionGraceMs: number };
+	backend: SyncBackend & { photoWindowMs: number };
 	syncedIds: Set<string>;
 	photoArrived: { value: boolean };
 	refs: ScanReference[];
@@ -60,7 +60,7 @@ function makeDrive(): {
 		{ id: 'newer', jsonPath: 'jn', imagePath: 'in', createdTime: new Date(T0 + 1000).toISOString() },
 	];
 	const backend = {
-		companionGraceMs: 300_000,
+		photoWindowMs: 300_000,
 		discoverUnsynced: jest.fn(() => Promise.resolve(refs.slice())),
 		fetchScan: jest.fn((ref: ScanReference) => Promise.resolve(scan(ref.id, syncedIds.has(ref.id)))),
 		fetchImage: jest.fn((ref: ScanReference) =>
@@ -108,7 +108,7 @@ describe('syncing notice counts only scans that will do work', () => {
 		const { backend, photoArrived } = makeDrive();
 		const { engine } = engineFor(backend);
 		await engine.forceSyncNow({ quiet: true }); // first sight: real work
-		expect(syncing()).toEqual([STRINGS.NOTICE_SYNCING(2)]);
+		expect(syncing()).toEqual([STRINGS.NOTICE_SYNCING(1)]);
 		expect(notices).toContain(ADDED_ONE);
 		notices = [];
 		for (let poll = 1; poll <= 9; poll++) {
@@ -125,15 +125,24 @@ describe('syncing notice counts only scans that will do work', () => {
 		engine.stop();
 	});
 
-	it('announces the text-only import when the grace deadline passes', async () => {
+	it('says once that a photo is late, also after a restart', async () => {
 		const { backend } = makeDrive();
 		const { engine } = engineFor(backend);
 		await engine.forceSyncNow({ quiet: true });
 		notices = [];
 		jest.setSystemTime(T0 + 300_000);
 		await engine.forceSyncNow({ quiet: true });
-		expect(notices).toEqual([ADDED_ONE]);
+		await engine.forceSyncNow({ quiet: true });
+		expect(notices).toEqual([STRINGS.NOTICE_PHOTO_LATE(1)]);
 		engine.stop();
+
+		const { engine: restarted, state } = engineFor(backend);
+		await restarted.forceSyncNow({ quiet: true });
+		jest.setSystemTime(T0 + 600_000);
+		await restarted.forceSyncNow({ quiet: true });
+		expect(state.snapshot.latePhotos).toEqual(['waiting']);
+		expect(notices).toEqual([STRINGS.NOTICE_PHOTO_LATE(1)]);
+		restarted.stop();
 	});
 
 	it('counts a genuinely new scan, but not the waiting or already-synced ones', async () => {
@@ -176,7 +185,7 @@ describe('syncing notice counts only scans that will do work', () => {
 		refs.splice(1);
 		const { engine } = engineFor(backend);
 		await engine.forceSyncNow();
-		expect(notices).toEqual([STRINGS.NOTICE_SYNCING(1), STRINGS.NOTICE_WAITING_FOR_PHOTO(1)]);
+		expect(notices).toEqual([STRINGS.NOTICE_WAITING_FOR_PHOTO(1)]);
 		engine.stop();
 	});
 

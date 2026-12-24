@@ -18,7 +18,7 @@ Snap a handwritten page with the [Papersync app](https://papersync.ai), and it l
 ## What it does
 
 - Adds each page to your daily note as Markdown, or to a folder and file you choose. Works with Periodic Notes.
-- Saves the photo with the text, so the original is one click away.
+- Saves the photo with the text, so the original is one click away. A scan is added once its photo has arrived.
 - Lays out every scan with a template you can edit.
 - Picks up new scans by itself while Obsidian is open.
 

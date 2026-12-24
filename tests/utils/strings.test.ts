@@ -5,7 +5,10 @@ describe('STRINGS template functions', () => {
 		expect(STRINGS.STATUS_WAITING_FOR_PHOTO(1)).toBe('Papersync: 1 waiting for a photo');
 		expect(STRINGS.STATUS_WAITING_FOR_PHOTO(2)).toBe('Papersync: 2 waiting for photos');
 		expect(STRINGS.NOTICE_WAITING_FOR_PHOTO(1)).toBe('Papersync: 1 scan is waiting for its photo');
-		expect(STRINGS.NOTICE_WAITING_FOR_PHOTO(2)).toBe('Papersync: 2 scans are waiting for their photos');
+		expect(STRINGS.NOTICE_PHOTO_LATE(2)).toBe('Papersync: 2 scans are waiting for their photos. See the Papersync settings');
+		expect(STRINGS.SETTINGS_PHOTO_LINES(['a'])).toEqual(['It is added by itself when the photo arrives. If the photo never comes, you can add the text alone.', 'a.json']);
+		expect(STRINGS.SETTINGS_PHOTO_LINES(['a', 'b', 'c', 'd', 'e', 'f'])).toHaveLength(7);
+		expect(STRINGS.SETTINGS_PHOTO_LINES(['a', 'b'])[0]).toMatch(/^Each is added/);
 	});
 
 	it('STATUS_STUCK never says synced', () => {

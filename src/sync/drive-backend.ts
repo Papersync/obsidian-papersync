@@ -12,7 +12,7 @@ import { errorMessage } from '@/utils/error-message';
 import { GOOGLE_SCANS_FOLDER, MAX_SCAN_IMAGE_BYTES, MAX_SCAN_JSON_BYTES } from '@/config';
 import { clampPollInterval } from '@/utils/poll-interval';
 import { resolveGoogleEndpoint } from '@/google-endpoints';
-import { DRIVE_COMPANION_GRACE_MS } from '@/sync/companion-grace';
+import { DRIVE_PHOTO_WINDOW_MS } from '@/sync/photo-wait';
 import type { GoogleEndpointsSupplier } from '@/google-endpoints';
 
 interface DriveFile {
@@ -110,8 +110,8 @@ function refFor(json: DriveFile, images: DriveFile[]): ScanReference {
 
 export class DriveBackend implements SyncBackend {
 	// JSON and photo uploads can become visible at different times or finish
-	// out of order. Wait up to 5 minutes from the JSON createdTime for its photo.
-	readonly companionGraceMs = DRIVE_COMPANION_GRACE_MS;
+	// out of order: a photo is late 5 minutes after the JSON's createdTime.
+	readonly photoWindowMs = DRIVE_PHOTO_WINDOW_MS;
 	readonly polls = true;
 	readonly needsNetwork = true;
 	private oauthManager: OAuthManager;
@@ -436,7 +436,11 @@ export class DriveBackend implements SyncBackend {
 			throw err;
 		}
 
-		checkSize(`${ref.id} photo`, downloadedBytes(response), MAX_SCAN_IMAGE_BYTES);
+		const bytes = downloadedBytes(response);
+		checkSize(`${ref.id} photo`, bytes, MAX_SCAN_IMAGE_BYTES);
+		if (ref.imageBytes !== undefined && bytes !== ref.imageBytes) {
+			throw createSyncError('network_timeout', `Drive sent ${bytes ?? 0} of ${ref.imageBytes} bytes of the photo of ${ref.id}`);
+		}
 		return response.arrayBuffer;
 	}
 

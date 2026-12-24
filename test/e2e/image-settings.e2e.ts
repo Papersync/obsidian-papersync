@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type { App, Vault } from 'obsidian';
 import { configureFolderBackend, closeSettings, vaultBasePath, writeScan, syncNow, isoStamp, switchToMainWindow } from './helpers';
-import { filesContaining, readFile } from './destination-helpers';
+import { filesContaining, readFile, setDailyNotes, setDestination, today, writeVaultFile } from './destination-helpers';
 
 interface AttachmentLookup {
 	folder: string;
@@ -32,7 +32,7 @@ async function setObsidianAttachmentFolder(value: string): Promise<void> {
 	await switchToMainWindow();
 	await browser.execute(async (v: string) => {
 		const { vault } = (window as unknown as ImageSettingsWindow).app;
-		if (v !== '/' && !vault.getAbstractFileByPath(v)) { await vault.createFolder(v); }
+		if (!/^[./]/.test(v) && !vault.getAbstractFileByPath(v)) { await vault.createFolder(v); }
 		vault.setConfig('attachmentFolderPath', v);
 		// Setting the value updates memory immediately. In Obsidian 1.13.4 a
 		// config reload can replace it with the old value before the debounced
@@ -130,4 +130,28 @@ describe('Scan image settings', function () {
 		expect(hits).toHaveLength(1);
 		expect(await readFile(hits[0]!)).toContain(`![[${expected}]]`);
 	});
+
+	for (const [setting, sub] of [['./', ''], ['./assets', 'assets/']] as const) {
+		for (const template of [true, false]) {
+			it(`with attachments kept beside the note (${setting}), the first photo of a day goes there ${template ? 'with' : 'without'} a daily template`, async function () {
+				const folder = `Beside${sub ? 'Sub' : ''}${template ? 'Tpl' : ''}`;
+				await setObsidianAttachmentFolder(setting);
+				await setDailyNotes(true, folder, 'YYYY-MM-DD');
+				if (template) { await writeVaultFile(`Templates/${folder}.md`, '# {{title}}\n'); }
+				await browser.execute((t: string) => {
+					(window as unknown as { app: { internalPlugins: { getPluginById: (id: string) => { instance: { options: Record<string, unknown> } } } } }).app
+						.internalPlugins.getPluginById('daily-notes').instance.options.template = t;
+				}, template ? `Templates/${folder}` : '');
+				await configureFolderBackend({ folderPath: dir, attachmentsFolder: '', downloadImages: true });
+				await setDestination({ saveTo: 'daily' });
+				for (const n of ['first', 'second']) {
+					const { id, marker } = newScan(`${folder.toLowerCase()}-${n}`);
+					await syncNow();
+					expect(await vaultFilesNamed(`papersync-${id}`)).toEqual([`${folder}/${sub}papersync-${id}.jpg`]);
+					expect(await filesContaining(marker)).toEqual([`${folder}/${today()}.md`]);
+					expect(await readFile(`${folder}/${today()}.md`)).toContain(`![[${folder}/${sub}papersync-${id}.jpg]]`);
+				}
+			});
+		}
+	}
 });
