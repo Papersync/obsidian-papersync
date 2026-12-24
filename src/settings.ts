@@ -69,6 +69,9 @@ function templateEmbedsImage(template: string): boolean {
 	return /\{\{\s*ps_image_file\s*\}\}/.test(template);
 }
 
+// Settings with a rule for what may be typed.
+export type RuledSetting = 'attachmentsFolder' | 'drivePollInterval';
+
 export type BackendType = 'drive' | 'folder' | 'none';
 
 export interface PluginSettings {
@@ -230,6 +233,8 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 	private conflictRow: Setting | null = null;
 	// Text was typed that is not finished yet.
 	private typing = false;
+	// The last text of a field with a rule that the rule allowed.
+	private allowed: { key: RuledSetting; text: string } | null = null;
 	private pointerDown = false;
 	// The Save scans to row's live parts, while that row is rendered.
 	private destinationUI: {
@@ -248,7 +253,15 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 		// editor is left or Enter is pressed; focusout also covers leaving a field
 		// unchanged-looking, e.g. by switching windows. hide() finishes the rest.
 		plugin.registerDomEvent(this.containerEl, 'input', (event) => {
-			if ((event.target as Element).matches(TEXT_FIELD)) {this.typing = true;}
+			const field = event.target as HTMLInputElement;
+			if (!field.matches(TEXT_FIELD)) {return;}
+			this.typing = true;
+			// Obsidian hands over every text the rule allows, so of a refused one it has handed
+			// over the beginning. That is not what the user typed: the finished value stays.
+			if (this.allowed !== null && this.allowed.text !== field.value) {
+				this.plugin.undoEdit(this.allowed.key);
+				this.allowed = null;
+			}
 		});
 		plugin.registerDomEvent(this.containerEl, 'change', () => this.finishEdit());
 		plugin.registerDomEvent(this.containerEl, 'focusout', () => {
@@ -267,6 +280,7 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 
 	private finishEdit(): void {
 		this.typing = false;
+		this.allowed = null;
 		this.plugin.saveSettings().catch(console.error);
 	}
 
@@ -863,6 +877,7 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 		switch (key) {
 			case 'attachmentsFolder':
 				s.attachmentsFolder = String(value);
+				this.allowed = { key, text: String(value) };
 				break;
 			case 'drivePollInterval': {
 				// validate() already rejects anything out of range, so by here the
@@ -872,6 +887,7 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 					return;
 				}
 				s.drivePollInterval = parsed;
+				this.allowed = { key, text: String(value) };
 				break;
 			}
 			// Toggling image saving changes which other rows are visible, so it goes
@@ -1297,7 +1313,7 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 					key: 'drivePollInterval',
 					placeholder: String(DEFAULT_POLL_INTERVAL_S),
 					validate: (value) => {
-						const parsed = parseInt(value, 10);
+						const parsed = /^\s*\d+\s*$/.test(value) ? parseInt(value, 10) : NaN;
 						return isNaN(parsed) || parsed < MIN_POLL_INTERVAL_S || parsed > MAX_POLL_INTERVAL_S
 							? `Enter a whole number of seconds, from ${MIN_POLL_INTERVAL_S} to ${MAX_POLL_INTERVAL_S}.`
 							: undefined;

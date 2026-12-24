@@ -1,0 +1,235 @@
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import {
+	MINIMAL_JPEG, browseToFolder, clickButtonWhenPresent, closeSettings, closeSettingsIfOpen, configureFolderBackend, focusSettingsUI, forgetConnection, isoStamp,
+	leaveField, openPluginSettings, readNotes, switchToMainWindow, syncNow, triggerSyncNow, typeInto, vaultBasePath, visibleSettingNames, waitForPlugin, writeScan,
+} from './helpers';
+import { FakeGoogle } from './fake-google';
+
+// What the user types, picks and presses in the settings, and what is saved of it.
+
+interface Plugin {
+	settings: Record<string, unknown>;
+	saveSettings: () => Promise<void>;
+	startSync: () => Promise<void>;
+	statusBarEl: HTMLElement;
+	oauthManager: { restoreFromToken: (token: string) => void };
+}
+type Page = { app: { plugins: { plugins: Record<string, Plugin>; enablePlugin: (id: string) => Promise<void>; disablePlugin: (id: string) => Promise<void> } } };
+
+const ATTACHMENTS = 'input[placeholder="Obsidian default"]';
+const POLL = 'input[placeholder="30"]';
+const POLL_NAME = 'Poll interval (seconds)';
+
+describe('Settings fields and buttons', function () {
+	this.timeout(90_000);
+	let vault: string;
+	let dir: string;
+
+	const saved = (): Record<string, unknown> => JSON.parse(fs.readFileSync(path.join(vault, '.obsidian/plugins/papersync/data.json'), 'utf-8')) as Record<string, unknown>;
+	const waitUntilSaved = (key: string, value: unknown): Promise<true | void> => browser.waitUntil(() => saved()[key] === value, { timeout: 5000, interval: 100, timeoutMsg: `${key} was never saved as ${String(value)}` });
+	async function setting(key: string): Promise<unknown> {
+		await switchToMainWindow();
+		return browser.execute((k: string) => (window as unknown as Page).app.plugins.plugins['papersync']!.settings[k], key);
+	}
+	const waitForSetting = (key: string, value: unknown): Promise<true | void> => browser.waitUntil(async () => (await setting(key)) === value, { timeout: 5000, interval: 100, timeoutMsg: `${key} never became ${String(value)}` });
+	const settingsText = async (): Promise<string> => {
+		await focusSettingsUI();
+		return browser.execute(() => document.body.innerText);
+	};
+	// A message shows in the window that is active.
+	async function notices(): Promise<string> {
+		let all = '';
+		for (const handle of await browser.getWindowHandles()) {
+			await browser.switchToWindow(handle);
+			all += await browser.execute(() => Array.from(document.querySelectorAll('.notice')).map((n) => n.textContent).join('\n'));
+		}
+		return all;
+	}
+
+	// Typed as a user does it, one key after the other, and the field is left.
+	async function type(field: string, name: string, value: string): Promise<void> {
+		await focusSettingsUI();
+		await typeInto(field, value);
+		await leaveField(name);
+	}
+	// Nothing to wait for when nothing should happen: a save that is still under way ends in this time.
+	async function isRefused(field: string, name: string, value: string, reason: string, key: string): Promise<void> {
+		const before = [saved(), await setting(key)];
+		await type(field, name, value);
+		await browser.pause(500);
+		expect(await settingsText()).toContain(reason);
+		expect(await (await browser.$(field)).getValue()).toBe(value);
+		expect([saved(), await setting(key)]).toEqual(before);
+	}
+
+	before(async function () {
+		vault = await vaultBasePath();
+		dir = path.join(vault, 'Fields-scans');
+		fs.mkdirSync(dir, { recursive: true });
+		await configureFolderBackend({ folderPath: dir, targetFolder: 'Fields', attachmentsFolder: '', downloadImages: true });
+	});
+	afterEach(async function () { await closeSettingsIfOpen(); });
+
+	describe('Attachments folder', function () {
+		const REASON = 'Obsidian reads them as wikilink syntax';
+
+		it('is saved when the field is left, and the next photo goes there', async function () {
+			await openPluginSettings();
+			await type(ATTACHMENTS, 'Attachments folder', 'Typed/photos');
+			await waitUntilSaved('attachmentsFolder', 'Typed/photos');
+			await closeSettings();
+			const id = `typed-${isoStamp()}`;
+			writeScan(dir, id, { version: 1, createdAt: new Date().toISOString(), markdown: 'typed folder', confidence: 90, provider: 'claude', model: 'm', imageFileName: `${id}.jpg` });
+			await syncNow();
+			expect(fs.existsSync(path.join(vault, 'Typed/photos', `papersync-${id}.jpg`))).toBe(true);
+		});
+
+		it('with a character that breaks the embed is refused with the reason, and the saved one stays', async function () {
+			await openPluginSettings();
+			await isRefused(ATTACHMENTS, 'Attachments folder', 'Bad#photos', REASON, 'attachmentsFolder');
+			// Also when Settings are closed with the cursor in the field.
+			await focusSettingsUI();
+			await typeInto(ATTACHMENTS, 'Worse|photos');
+			await closeSettings();
+			expect(await setting('attachmentsFolder')).toBe('Typed/photos');
+			expect(saved().attachmentsFolder).toBe('Typed/photos');
+		});
+
+		it('that is corrected before the field is left is saved as it is then', async function () {
+			await openPluginSettings();
+			await typeInto(ATTACHMENTS, 'Better#');
+			await browser.keys(['Backspace']);
+			await leaveField('Attachments folder');
+			await waitUntilSaved('attachmentsFolder', 'Better');
+			expect(await settingsText()).not.toContain(REASON);
+		});
+	});
+
+	describe('Full reset and Browse', function () {
+		it('Full reset forgets the storage and the settings, and stays so after a reload', async function () {
+			await openPluginSettings();
+			await clickButtonWhenPresent('Full reset');
+			await waitForSetting('backendType', 'none');
+			expect(await setting('customFolder')).toBe('Papersync');
+			await waitUntilSaved('attachmentsFolder', '');
+			await focusSettingsUI();
+			await browser.waitUntil(async () => (await visibleSettingNames()).includes('Google Drive'), { timeout: 5000, interval: 100, timeoutMsg: 'the storage choices never came back' });
+			await closeSettings();
+			await browser.execute(async () => {
+				const { plugins } = (window as unknown as Page).app;
+				await plugins.disablePlugin('papersync');
+				await plugins.enablePlugin('papersync');
+			});
+			await waitForPlugin();
+			expect([await setting('backendType'), await setting('folderPath')]).toEqual(['none', '']);
+			await browser.pause(1000); // it opens Settings by itself half a second after such a start
+		});
+
+		it('Browse on the folder above the scans connects the scans', async function () {
+			const above = path.join(vault, 'Above');
+			const scans = path.join(above, 'Papersync');
+			fs.mkdirSync(scans, { recursive: true });
+			writeScan(scans, 'above-1', { version: 1, createdAt: new Date().toISOString(), markdown: 'Body ABOVE', confidence: 90, provider: 'claude', model: 'm', imageFileName: 'above-1.jpg' });
+			await openPluginSettings();
+			await browseToFolder(above, scans);
+			await browser.waitUntil(async () => (await readNotes('')).includes('Body ABOVE'), { timeout: 15_000, interval: 300, timeoutMsg: 'the scan never came in' });
+		});
+	});
+
+	describe('a sync folder found on this computer', function () {
+		const home = fs.mkdtempSync(path.join(os.tmpdir(), 'papersync-home-'));
+		const scans = path.join(home, 'Sync/Papersync');
+		let realHome: string | undefined;
+
+		before(async () => { realHome = await browser.execute(() => process.env.HOME); });
+		after(async () => {
+			await switchToMainWindow();
+			await browser.execute((h: string | undefined) => { process.env.HOME = h; }, realHome);
+			fs.rmSync(home, { recursive: true, force: true });
+		});
+		// The rows are made when the plugin loads, from what is there then.
+		beforeEach(async () => {
+			fs.mkdirSync(scans, { recursive: true });
+			await forgetConnection();
+			await browser.execute(async (h: string) => {
+				process.env.HOME = h;
+				await (window as unknown as Page).app.plugins.enablePlugin('papersync');
+			}, home);
+			await waitForPlugin();
+			await browser.pause(1000); // it can open Settings by itself half a second after the start
+			await closeSettingsIfOpen();
+			await openPluginSettings();
+			expect(await visibleSettingNames()).toContain('Sync');
+		});
+
+		it('Select connects it, and makes the Papersync folder when that is gone meanwhile', async function () {
+			fs.rmSync(scans, { recursive: true });
+			await clickButtonWhenPresent('Select');
+			await waitForSetting('folderPath', scans);
+			expect(fs.statSync(scans).isDirectory()).toBe(true);
+		});
+
+		it('Select says so, and connects nothing, when the sync app itself is gone', async function () {
+			fs.rmSync(path.dirname(scans), { recursive: true });
+			await clickButtonWhenPresent('Select');
+			await browser.waitUntil(async () => (await notices()).includes('Sync is not available on this computer'), { timeout: 5000, interval: 100, timeoutMsg: 'nothing was said' });
+			expect(await setting('backendType')).toBe('none');
+			expect(fs.existsSync(path.dirname(scans))).toBe(false);
+		});
+	});
+
+	describe('with Google Drive', function () {
+		const fake = new FakeGoogle();
+		const REASON = 'Enter a whole number of seconds';
+
+		before(async function () {
+			await fake.start();
+			await switchToMainWindow();
+			await browser.execute(async (endpoints: Record<string, string>, token: string) => {
+				const plugin = (window as unknown as Page).app.plugins.plugins['papersync']!;
+				Object.assign(plugin.settings, {
+					endpointOverrides: endpoints, backendType: 'drive', setupComplete: true, folderPath: '', drivePollInterval: 300, saveTo: 'custom', customFolder: 'FieldsDrive', customFileName: 'YYYY-MM-DD',
+				});
+				plugin.oauthManager.restoreFromToken(token);
+				await plugin.saveSettings();
+				await plugin.startSync();
+			}, fake.endpointOverrides, fake.issueRefreshToken());
+		});
+		after(async function () { await fake.stop(); });
+
+		it('a typed poll interval is saved; one that is not allowed changes nothing', async function () {
+			await openPluginSettings();
+			await type(POLL, POLL_NAME, '90');
+			await waitUntilSaved('drivePollInterval', 90);
+			// Every one of them begins with a number that would be allowed, or is too small.
+			for (const value of ['90000', '30junk', '45.5', '2']) {
+				await isRefused(POLL, POLL_NAME, value, REASON, 'drivePollInterval');
+			}
+		});
+
+		it('offline is said in the status bar, by Sync now and in Settings, and what waited comes in afterwards', async function () {
+			const bar = (): Promise<string> => browser.execute(() => (window as unknown as Page).app.plugins.plugins['papersync']!.statusBarEl.textContent ?? '');
+			const network = (offline: boolean): Promise<unknown> => browser.sendCommand('Network.emulateNetworkConditions', { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+			const barSays = (text: string): Promise<true | void> => browser.waitUntil(async () => (await bar()) === text, { timeout: 15_000, interval: 100, timeoutMsg: `the status bar never said ${text}` });
+			await switchToMainWindow();
+			await browser.sendCommand('Network.enable', {});
+			await network(true);
+			try {
+				await barSays('Papersync: offline');
+				fake.seedScan('waited-1', { version: 1, createdAt: new Date().toISOString(), markdown: 'Body WAITED', confidence: 90, provider: 'p', model: 'm', imageFileName: 'waited-1.jpg', synced: false }, MINIMAL_JPEG);
+				await triggerSyncNow();
+				await browser.waitUntil(async () => (await notices()).includes("You're offline"), { timeout: 5000, interval: 100, timeoutMsg: 'Sync now never said that it is offline' });
+				await openPluginSettings();
+				expect(await browser.execute(() => document.querySelector('.papersync-storage-active .setting-item-description')?.textContent)).toBe('Offline');
+				await closeSettings();
+			} finally {
+				await switchToMainWindow();
+				await network(false);
+			}
+			await browser.waitUntil(async () => (await readNotes('FieldsDrive')).includes('Body WAITED'), { timeout: 20_000, interval: 300, timeoutMsg: 'the scan never came in' });
+			await barSays('Papersync: synced');
+		});
+	});
+});
