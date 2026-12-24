@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { closeSettings, switchToMainWindow, vaultBasePath } from './helpers';
+import { closeSettings, forgetConnection, switchToMainWindow, vaultBasePath } from './helpers';
 import { getDestination, scanAndWait, setDailyNotes, today } from './destination-helpers';
 
 // Upgrading from 0.1.5 (settingsVersion 4, a "Notes folder" = targetFolder): the
@@ -15,7 +15,8 @@ const PLUGIN_DIR = '.obsidian/plugins/papersync';
 // Disable Papersync, write a 0.1.5 data.json, enable it again (a real load,
 // migration included).
 async function loadWith015Settings(dir: string, targetFolder: string): Promise<void> {
-	await switchToMainWindow();
+	// 0.1.5 kept no connection on the computer itself.
+	await forgetConnection();
 	await browser.execute(async (folder: string, target: string, pluginDir: string) => {
 		const app = (window as unknown as { app: {
 			plugins: { disablePlugin: (id: string) => Promise<void>; enablePlugin: (id: string) => Promise<void> };
@@ -125,7 +126,7 @@ describe('Upgrade from 0.1.5 (Notes folder -> Save scans to)', function () {
 		// 0.1.5 data.json, then restart Obsidian: proves Daily notes is ready when
 		// Papersync's settings load at startup, not only on a plugin toggle.
 		await setDailyNotes(true, 'MigCold', 'YYYY-MM-DD');
-		await switchToMainWindow();
+		await forgetConnection();
 		await browser.execute(async (folder: string, pluginDir: string) => {
 			const app = (window as unknown as { app: {
 				internalPlugins: { getPluginById: (id: string) => { instance?: { options?: Record<string, unknown>; saveData?: (d: unknown) => Promise<void> } } | null };

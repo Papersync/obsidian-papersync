@@ -50,7 +50,31 @@ export class SecretStorage {
 
 export const Keymap = { isModEvent: (event?: MouseEvent) => event?.metaKey === true };
 
-export class Plugin {}
+// Obsidian keeps these per vault on the device (localStorage).
+export function deviceStorage(values: Record<string, unknown> = {}): {
+	loadLocalStorage: (key: string) => unknown;
+	saveLocalStorage: (key: string, value: unknown) => void;
+	device: Record<string, unknown>;
+	workspace: { onLayoutReady: (callback: () => void) => void };
+} {
+	return {
+		device: values,
+		workspace: { onLayoutReady: (callback) => callback() },
+		loadLocalStorage: (key) => (values[key] === undefined ? null : JSON.parse(JSON.stringify(values[key]))),
+		saveLocalStorage: (key, value) => {
+			if (value) { values[key] = JSON.parse(JSON.stringify(value)); } else { delete values[key]; }
+		},
+	};
+}
+
+export class Plugin {
+	app: unknown;
+	constructor(app?: object, public manifest?: unknown) {
+		this.app = { ...deviceStorage(), ...app };
+	}
+	loadData(): Promise<unknown> { return Promise.resolve(null); }
+	saveData(): Promise<void> { return Promise.resolve(); }
+}
 export class PluginSettingTab {}
 
 // Minimal Modal stand-in: enough for a subclass to be defined and constructed.
@@ -99,6 +123,8 @@ export const MarkdownRenderer = {
 
 export class TFile {
 	path = '';
+	basename = '';
+	stat = { ctime: 0, mtime: 0, size: 0 };
 }
 
 export class TFolder {
@@ -119,9 +145,9 @@ export class Vault {
 
 // Obsidian's frontmatter helpers: a file opening with a `---` line up to the next
 // `---` line, parsed as YAML (Obsidian's parseYaml is js-yaml as well).
-export function getFrontMatterInfo(content: string): { exists: boolean; frontmatter: string } {
-	const match = /^---\r?\n([\s\S]*?)\r?\n?---[ \t]*(?:\r?\n|$)/.exec(content);
-	return { exists: match !== null, frontmatter: match?.[1] ?? '' };
+export function getFrontMatterInfo(content: string): { exists: boolean; frontmatter: string; contentStart: number } {
+	const match = /^---\r?\n(|[\s\S]*?\r?\n)---[ \t]*(?:\r?\n|$)/.exec(content);
+	return { exists: match !== null, frontmatter: match?.[1] ?? '', contentStart: match?.[0].length ?? 0 };
 }
 
 export function parseYaml(yaml: string): unknown {

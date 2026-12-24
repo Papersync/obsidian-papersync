@@ -232,6 +232,21 @@ export async function vaultBasePath(): Promise<string> {
 	return p;
 }
 
+// Turn Papersync off and drop what it keeps on this computer, as on a computer that
+// never ran it (or only ran a version that kept everything in data.json).
+export async function forgetConnection(): Promise<void> {
+	await switchToMainWindow();
+	await browser.execute(async () => {
+		const app = (window as unknown as { app: {
+			plugins: { disablePlugin: (id: string) => Promise<void> };
+			saveLocalStorage: (key: string, value: unknown) => void;
+		} }).app;
+		await app.plugins.disablePlugin('papersync');
+		app.saveLocalStorage('papersync-connection', null);
+		for (const key of ['papersync-welcomed', 'papersync-template-draft']) {app.saveLocalStorage(key, null);}
+	});
+}
+
 export interface FolderBackendConfig {
 	folderPath: string;
 	// The Custom folder (Save scans to = Custom folder and file, File name
