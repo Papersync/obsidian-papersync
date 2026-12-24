@@ -13,7 +13,7 @@ const MAX_RETRY_AFTER_MS = 60_000;
 
 // These were already waited for, and another attempt right away would wait as long
 // again. The next pass tries them.
-const WAITED_ALREADY = new Set<SyncErrorType>(['icloud_offloaded']);
+const WAITED_ALREADY = new Set<SyncErrorType>(['icloud_offloaded', 'note_busy']);
 
 const USER_MESSAGES: Record<SyncErrorType, string> = {
 	network_timeout: 'Network timeout, retrying shortly',
@@ -31,6 +31,7 @@ const USER_MESSAGES: Record<SyncErrorType, string> = {
 	scan_too_large: STRINGS.NOTICE_SCAN_TOO_LARGE,
 	drive_error: STRINGS.NOTICE_DRIVE_ERROR,
 	vault_write_failed: 'Failed to write note to vault',
+	note_busy: STRINGS.NOTICE_NOTE_BUSY,
 };
 
 // What the sync state records for a failed sync, which the error Notice and the

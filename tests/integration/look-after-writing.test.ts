@@ -433,6 +433,20 @@ describe('the mark in the scan file', () => {
 });
 
 describe('when the look cannot be finished', () => {
+	it('a note another plugin is working on is left until that is done', async () => {
+		const pending = new Set<string>();
+		vault.community['templater-obsidian'] = { templater: { files_with_pending_templates: pending } };
+		start();
+		write('a');
+		await run();
+		pending.add(NOTE);
+		await wait(LOOK_AFTER_MS + RETRY_SCHEDULE_MS[0]);
+		overwrite();
+		pending.clear();
+		await wait(RETRY_SCHEDULE_MS[1] + 1000);
+		expect(textOf('a')).toBe(1);
+	});
+
 	it('it is made later and later, and ends when it could', async () => {
 		write('a');
 		const backend = start();

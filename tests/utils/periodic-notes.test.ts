@@ -9,13 +9,13 @@ const appWith = (plugin: unknown, enabled = true): never => ({
 
 describe('readPeriodicDailySettings', () => {
 	it('reads the 0.0.17 daily folder and format', () => {
-		const app = appWith({ settings: { daily: { enabled: true, folder: 'Journal/Daily', format: 'YYYY-MM-DD dddd' } } });
+		const app = appWith({ settings: { daily: { enabled: true, folder: 'Journal/Daily', format: 'YYYY-MM-DD dddd', template: 'T' } } });
 
-		expect(readPeriodicDailySettings(app)).toEqual({ folder: 'Journal/Daily', format: 'YYYY-MM-DD dddd' });
+		expect(readPeriodicDailySettings(app)).toEqual({ folder: 'Journal/Daily', format: 'YYYY-MM-DD dddd', template: 'T' });
 	});
 
 	it('treats a missing folder and format as empty', () => {
-		expect(readPeriodicDailySettings(appWith({ settings: { daily: { enabled: true } } }))).toEqual({ folder: '', format: '' });
+		expect(readPeriodicDailySettings(appWith({ settings: { daily: { enabled: true } } }))).toEqual({ folder: '', format: '', template: '' });
 	});
 
 	it('ignores a missing plugin manager or plugin', () => {
@@ -38,6 +38,7 @@ describe('readPeriodicDailySettings', () => {
 		['a non-string folder', { daily: { enabled: true, folder: 7, format: 'YYYY' } }],
 		['a non-string format', { daily: { enabled: true, folder: 'J', format: null } }],
 		['a truthy non-boolean enabled', { daily: { enabled: 'yes' } }],
+		['a non-string template', { daily: { enabled: true, template: 3 } }],
 		['the 1.0 beta calendar sets', { calendarSets: [{ id: 'default', day: { enabled: true, folder: 'J', format: 'YYYY' } }] }],
 		['no settings object', undefined],
 	])('ignores %s', (_label, settings) => {

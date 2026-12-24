@@ -103,7 +103,7 @@ describe('A scan waits for its photo', function () {
 		// The watcher alone notices the photo: no Sync now.
 		photoArrives(id);
 		const text = await waitForText(note, 'papersync-scans');
-		expect(text).toMatch(/^---\npapersync-scans:\n {2}- photo-2026-03-01\n---\n\n+## /);
+		expect(text).toMatch(/^---\npapersync-scans:\n {2}- photo-2026-03-01\n---\n# 2026-03-01\n\nMy own template\.\n\n\*\*\*\n/);
 		expect(text.endsWith(`${body}\n\n> [!abstract]- Source\n> ![[${photo}]]\n`)).toBe(true);
 		expect(await fileExists(photo)).toBe(true);
 		await browser.waitUntil(() => synced(id), { timeout: 5_000, interval: 100, timeoutMsg: 'the scan was never marked' });

@@ -15,6 +15,7 @@ const STUCK_REASONS: Record<StuckReason, string> = {
 	vault_write_failed: "the note couldn't be written",
 	drive_error: 'Google Drive returned an error',
 	permission_denied: 'Google Drive refused access to the file',
+	note_busy: 'waiting until Templater has finished the note, it is tried again by itself',
 };
 // Enough to act on; a folder full of broken files must not fill the settings.
 const MAX_SHOWN = 5;
@@ -50,12 +51,15 @@ export const STRINGS = {
 	NOTICE_ADDED_TO_NOTES: (scans: number, notes: number) => `Papersync: added ${scans} scans to ${notes} notes. `,
 	NOTICE_OPEN_LAST_NOTE: 'Open the last one',
 	NOTICE_GONE_FROM_NOTE: (note: string) => `Papersync: a scan is no longer in "${note}", maybe because another plugin changed the note. It was added again once and is gone again, so it is not added any more. Its file is still in your Papersync folder.`,
+	NOTICE_NOTE_BUSY: 'Papersync: a scan waits until Templater has finished its note. It is added by itself then.',
 	NOTICE_NOTE_GONE: (name: string) => `Papersync: the note "${name}" was moved or deleted`,
 	NOTICE_TEMPLATE_CONFLICT: 'Papersync: your note template was changed on another computer while you edited it here. Choose which one to keep in the Papersync settings.',
 	NOTICE_SETTINGS_UNREADABLE: "Papersync can't read its settings file. The vault may still be syncing. Nothing is imported until the file can be read or you connect your scans again.",
 	NOTICE_SETTINGS_UNSAVED: "Papersync couldn't save your settings: the file is locked or the disk is full. They are in use, and it keeps trying to save them.",
 	NOTICE_SETTINGS_KEPT: (path: string) => `Papersync's settings file could not be read, so it was replaced. The old one is kept as ${path}`,
 	NOTICE_NOTHING_NEW: 'Papersync: all synced, nothing new',
+	NOTICE_DAILY_TEMPLATE: (template: string) => `Papersync couldn't read your daily note template "${template}", so the new note starts without it. The scan is in the note.`,
+	NOTICE_NEW_NOTE_TEMPLATE: (template: string) => `Papersync couldn't read "${template}", Obsidian's default template for new notes, so the new note starts without it. The scan is in the note.`,
 	NOTICE_SOURCE_EMPTY: (empty: EmptySource) => `Papersync: ${SOURCE_EMPTY[empty].replace(/^N/, 'n')}`,
 	NOTICE_NOTHING_NEW_SKIPPED: (count: number) => `Papersync: nothing new. ${count} scan ${count === 1 ? "file can't" : "files can't"} be imported. See the Papersync settings`,
 	NOTICE_WAITING_FOR_DOWNLOAD: (count: number) => `Papersync: ${count} ${count === 1 ? 'scan' : 'scans'} waiting for download`,

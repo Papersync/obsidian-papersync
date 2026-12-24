@@ -13,7 +13,8 @@ export type SyncErrorType =
 	| 'folder_access'
 	| 'scan_too_large'
 	| 'drive_error'
-	| 'vault_write_failed';
+	| 'vault_write_failed'
+	| 'note_busy';
 
 // A real Error (so it can be thrown and used as a rejection reason) that keeps
 // the fields every catch site reads: type, retriable, retryAfterMs, guidance.
@@ -74,6 +75,8 @@ export function createSyncError(
 		// Set per status by the classifier (5xx retriable, other 4xx not).
 		drive_error: false,
 		vault_write_failed: true,
+		// Another plugin is still working on the note.
+		note_busy: true,
 	};
 
 	return new SyncError(type, message, retriable ?? defaultRetriable[type], retryAfterMs);

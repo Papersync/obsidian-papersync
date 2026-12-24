@@ -42,6 +42,19 @@ export function addScan(frontmatter: Record<string, unknown>, scanId: string): v
 	}
 }
 
+/** Adds what a scan's template brings: the note's own values stay, lists are joined. */
+export function addMissingProperties(frontmatter: Record<string, unknown>, properties: Record<string, unknown>): void {
+	for (const [name, value] of Object.entries(properties)) {
+		const current = frontmatter[name];
+		if (name === SCANS_PROPERTY) {continue;}
+		if (current == null) {
+			frontmatter[name] = value;
+		} else if (Array.isArray(current) && Array.isArray(value)) {
+			frontmatter[name] = [...new Set<unknown>([...current as unknown[], ...value as unknown[]])];
+		}
+	}
+}
+
 // Every scan that some note in the vault lists. Read from Obsidian's metadata cache,
 // so no note is opened for it. It only ever answers "this one is in": a scan that is
 // not listed (its note was deleted, the property was edited, an old version imported
