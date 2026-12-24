@@ -39,6 +39,11 @@ gh pr create --base master --title 'chore(release): 0.1.5'
 On a Mac with iCloud Drive, run `npm run test:e2e:mac` once per release: CI and Docker skip the
 tests on real iCloud files. Look for `SKIPPED` in its output too. It opens Obsidian windows.
 
+Then let Obsidian review the pushed branch, before anything is merged: **Review branch** on
+https://community.obsidian.md/account/plugins/papersync. A version that fails there is hidden
+from search, and the review can run other versions of its rules than our lint (0.1.9 failed on
+one line that `npm run lint` accepts).
+
 Wait for the PR's **verify** and **e2e** jobs, then merge. Pull the merged default
 branch and wait for its own Verify workflow to pass. The draft command checks
 the exact merged commit, including both jobs; passing PR checks alone are not
