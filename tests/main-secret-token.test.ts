@@ -7,6 +7,7 @@
 
 import * as obsidian from 'obsidian';
 import PaperSyncPlugin from '@/main';
+import { deviceStorage } from './__mocks__/obsidian';
 import { OAuthManager } from '@/auth/oauth-manager';
 import { SecretStorage } from 'obsidian';
 import type { App } from 'obsidian';
@@ -22,7 +23,7 @@ function makePlugin(loaded: unknown, storage: SecretStorage): TestPlugin {
 	const plugin = new PaperSyncPlugin({} as never, {} as never) as TestPlugin;
 	plugin.loadData = jest.fn().mockResolvedValue(loaded);
 	plugin.saveData = jest.fn().mockResolvedValue(undefined);
-	(plugin as unknown as { app: App }).app = { secretStorage: storage } as unknown as App;
+	(plugin as unknown as { app: App }).app = { ...deviceStorage(), secretStorage: storage } as unknown as App;
 	// Isolate the secret-storage wiring from the heavy sync bootstrap.
 	plugin.startSync = jest.fn(async () => { /* stubbed */ });
 	return plugin;

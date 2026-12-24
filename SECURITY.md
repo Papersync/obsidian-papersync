@@ -71,9 +71,11 @@ session only and asks you to reconnect. If the stored token cannot be read at
 startup (for example, a locked keychain), Drive stays disconnected and shows the
 normal sync-error status until you reconnect.
 
-The rest of `data.json` (sync preferences, folder paths) holds no credentials.
-It sits in your vault under `.obsidian/plugins/papersync/` and goes wherever
-your vault is synced or backed up.
+`data.json` holds your preferences (the template, where scans go) and no
+credentials. It sits in your vault under `.obsidian/plugins/papersync/` and goes
+wherever your vault is synced or backed up. Which folder or account this computer
+is connected to stays on this computer, in Obsidian's own app data. A file written
+by version 0.1.8 or older still lists the folder path it had then.
 
 ### Disconnecting
 

@@ -2,6 +2,7 @@
 // new connection, and a sign-in that is cancelled or fails leaves the previous
 // storage exactly as it was.
 import PaperSyncPlugin from '@/main';
+import { deviceStorage } from './__mocks__/obsidian';
 import { DEFAULT_SETTINGS } from '@/settings';
 import { createSyncError } from '@/errors/sync-error';
 import type { PluginSettings } from '@/settings';
@@ -21,7 +22,7 @@ const FOLDER_SETUP: PluginSettings = {
 function makePlugin(startAuthFlow: jest.Mock): { plugin: TestPlugin; disconnect: jest.Mock; startSync: jest.SpyInstance } {
 	const app = { internalPlugins: { getPluginById: () => null } };
 	const plugin = new PaperSyncPlugin(app as never, {} as never) as TestPlugin;
-	plugin.app = app as never;
+	plugin.app = { ...deviceStorage(), ...app } as never;
 	plugin.saveData = jest.fn().mockResolvedValue(undefined);
 	plugin.settings = { ...FOLDER_SETUP };
 	const disconnect = jest.fn().mockResolvedValue(undefined);
@@ -40,7 +41,9 @@ describe('PaperSyncPlugin Google connection', () => {
 
 		expect(stop).toHaveBeenCalledTimes(1);
 		expect(plugin.settings).toMatchObject({ backendType: 'drive', setupComplete: true, lastSyncTimestamp: '' });
-		expect(plugin.saveData).toHaveBeenLastCalledWith(expect.objectContaining({ backendType: 'drive', lastSyncTimestamp: '' }));
+		// Kept on this computer; the file the vault carries around knows nothing of it.
+		expect(plugin.app.loadLocalStorage('papersync-connection')).toMatchObject({ backendType: 'drive', setupComplete: true, lastSyncTimestamp: '' });
+		expect(plugin.saveData.mock.calls.some(([data]) => 'backendType' in (data as object))).toBe(false);
 		expect(startSync).toHaveBeenCalledTimes(1);
 	});
 

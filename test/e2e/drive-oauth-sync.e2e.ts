@@ -626,14 +626,18 @@ describe('Drive OAuth + sync against fake Google', function () {
 		await closeSettings();
 	});
 
-	// The settings data.json holds right now (not the in-memory copy), so a spec can
-	// prove what was SAVED, e.g. that a cancelled sign-in persisted nothing.
+	// What is stored right now (not the in-memory copy): data.json plus this computer's
+	// connection, so a spec can prove what was SAVED, e.g. that a cancelled sign-in
+	// persisted nothing.
 	async function savedSettings(): Promise<Record<string, unknown>> {
 		await switchToMainWindow();
 		return browser.execute(async () => {
 			const ps = (window as unknown as { app: { plugins: { plugins: Record<string, unknown> } } }).app.plugins.plugins;
-			const plugin = (ps['papersync'] ?? ps['obsidian-papersync']) as { loadData: () => Promise<Record<string, unknown>> };
-			return plugin.loadData();
+			const plugin = (ps['papersync'] ?? ps['obsidian-papersync']) as {
+				loadData: () => Promise<Record<string, unknown>>;
+				app: { loadLocalStorage: (key: string) => Record<string, unknown> | null };
+			};
+			return { ...(await plugin.loadData()), ...plugin.app.loadLocalStorage('papersync-connection') };
 		});
 	}
 
