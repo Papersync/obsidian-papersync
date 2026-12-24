@@ -43,6 +43,8 @@ export const STRINGS = {
 	NOTICE_PROVIDER_UNAVAILABLE: (name: string) => `${name} is not available on this computer. Sign in and enable it, then select it again.`,
 	NOTICE_FOLDER_CREATE_FAILED: (folderPath: string) => `Could not create ${folderPath}. Check the folder permissions and try again.`,
 
+	SETTINGS_CONNECT_TITLE: 'Connect your scans',
+	SETTINGS_CONNECT_DESC: 'Pick the place the Papersync app saves to. Scans already waiting there are imported as soon as you connect.',
 	SETTINGS_CONNECTED: 'Connected to Google Drive',
 	// Google sent the user back with an error (Cancel, Deny, a blocked account).
 	OAUTH_SIGN_IN_ENDED: (error: string) =>

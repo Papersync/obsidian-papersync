@@ -397,3 +397,32 @@ export function isoStamp(): string {
 	const pad = (x: number, w = 2): string => String(x).padStart(w, '0');
 	return `${n.toISOString().split('T')[0]}-${pad(n.getHours())}${pad(n.getMinutes())}${pad(n.getSeconds())}${pad(n.getMilliseconds(), 3)}`;
 }
+
+// Click Browse in the open Settings and pick `dir`. The system folder dialog cannot
+// be driven, so only the dialog is replaced; the rest is the plugin's own path.
+export async function browseToFolder(dir: string): Promise<void> {
+	await switchToMainWindow();
+	await browser.execute((picked: string) => {
+		const w = window as unknown as { require: (mod: string) => unknown; __psRealRequire?: (mod: string) => unknown };
+		const real = w.__psRealRequire ?? w.require;
+		w.__psRealRequire = real;
+		w.require = (mod: string) => mod === 'electron'
+			? { remote: { dialog: { showOpenDialog: () => Promise.resolve({ canceled: false, filePaths: [picked] }) } } }
+			: real(mod);
+	}, dir);
+	try {
+		await focusSettingsUI();
+		await clickButtonWhenPresent('Browse');
+		await switchToMainWindow();
+		await browser.waitUntil(async () => browser.execute((picked: string) => {
+			const ps = (window as unknown as { app: { plugins: { plugins: Record<string, { syncEngine: unknown; settings: { folderPath: string } }> } } }).app.plugins.plugins;
+			return !!ps['papersync']?.syncEngine && ps['papersync'].settings.folderPath === picked;
+		}, dir), { timeout: 10_000, interval: 100, timeoutMsg: `Browse never connected ${dir}` });
+	} finally {
+		await switchToMainWindow();
+		await browser.execute(() => {
+			const w = window as unknown as { require: unknown; __psRealRequire?: unknown };
+			if (w.__psRealRequire) { w.require = w.__psRealRequire; delete w.__psRealRequire; }
+		});
+	}
+}
