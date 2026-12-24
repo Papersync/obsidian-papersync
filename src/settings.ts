@@ -223,6 +223,11 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 	];
 	private editingTemplate = false;
 	private updateWhenLeft = false;
+	// Whether the row about an empty template was last painted visible (null = not painted
+	// since Settings was hidden).
+	private shownEmpty: boolean | null = null;
+	private emptyRow: Setting | null = null;
+	private conflictRow: Setting | null = null;
 	// Text was typed that is not finished yet.
 	private typing = false;
 	private pointerDown = false;
@@ -248,7 +253,11 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 		plugin.registerDomEvent(this.containerEl, 'change', () => this.finishEdit());
 		plugin.registerDomEvent(this.containerEl, 'focusout', () => {
 			this.finishEdit();
-			if (this.updateWhenLeft) {this.repaintAfterClick();}
+			if (this.updateWhenLeft) {
+				this.afterClick(() => {
+					if (this.updateWhenLeft) {this.update();}
+				});
+			}
 		});
 		plugin.registerDomEvent(this.containerEl, 'pointerdown', () => {
 			this.pointerDown = true;
@@ -262,18 +271,33 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 	}
 
 	// A field is often left by pressing a button. Replacing that button between press
-	// and release would swallow the click, so the repaint waits for the release.
-	private repaintAfterClick(): void {
-		const repaint = (): void => {
-			window.setTimeout(() => {
-				if (this.updateWhenLeft) {this.update();}
-			}, 0);
-		};
+	// and release would swallow the click, so what moves the rows waits for the release.
+	private afterClick(act: () => void): void {
+		const later = (): void => { window.setTimeout(act, 0); };
 		if (this.pointerDown) {
-			this.containerEl.win.addEventListener('pointerup', repaint, { once: true });
+			this.containerEl.win.addEventListener('pointerup', later, { once: true });
 		} else {
-			repaint();
+			later();
 		}
+	}
+
+	/** The template imports use became empty, or no longer is: its row comes or goes. */
+	updateTemplateState(): void {
+		this.describeConflict();
+		if (this.shownEmpty === null || this.shownEmpty === this.showsEmptyTemplate()) {return;}
+		this.afterClick(() => {
+			if (this.shownEmpty !== null) {this.refreshDomState();}
+		});
+	}
+
+	scrollToEmptyTemplate(): void {
+		// Settings were just opened: the rows above are still being laid out.
+		window.setTimeout(() => this.emptyRow?.settingEl.scrollIntoView({ block: 'center' }), 100);
+	}
+
+	// While there are two templates to choose from, that choice comes first.
+	private showsEmptyTemplate(): boolean {
+		return this.plugin.isTemplateEmpty && !this.plugin.hasTemplateConflict;
 	}
 
 	// Typed in the template editor since Settings opened (or since a conflict was
@@ -318,7 +342,7 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 		if (!this.syncButton || !this.syncDesc) {
 			return;
 		}
-		const { status, pendingCount, emptySource, stuck, latePhotos, waitingForPhoto } = this.plugin.syncState.snapshot;
+		const { status, pendingCount, emptySource, stuck, latePhotos, waitingForPhoto, templateEmpty } = this.plugin.syncState.snapshot;
 		const isBusy = status === 'syncing';
 
 		this.setSyncBusy(isBusy);
@@ -329,11 +353,11 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 			: '';
 		// Not "Synced" above a list of scans that did not import, nor the same count twice.
 		const downloads = pendingCount - waitingForPhoto;
-		const state = downloads > 0
+		const state = templateEmpty ? STRINGS.SETTINGS_TEMPLATE_EMPTY_STATE : downloads > 0
 			? STRINGS.SETTINGS_WAITING(downloads)
 			: stuck.length + latePhotos.length > 0 ? '' : waitingForPhoto > 0 ? STRINGS.SETTINGS_PHOTO_TITLE(waitingForPhoto) : 'Synced';
 		const syncedText = [state, lastSync].filter((t) => t !== '').join('. ');
-		const statusText = isBusy
+		const statusText = templateEmpty && status !== 'error' ? syncedText : isBusy
 			? `Syncing (${pendingCount} pending)...`
 			: status === 'error'
 				? (this.plugin.syncState.snapshot.lastError ?? 'Sync error')
@@ -449,6 +473,19 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 		this.refreshDomState();
 	}
 
+	private describeConflict(): void {
+		this.conflictRow?.setDesc(this.plugin.isTemplateEmpty ? STRINGS.SETTINGS_TEMPLATE_CONFLICT_EMPTY_DESC : STRINGS.SETTINGS_TEMPLATE_CONFLICT_DESC);
+	}
+
+	private async useDefaultTemplate(): Promise<void> {
+		// Something was typed right before this press.
+		if (!this.plugin.isTemplateEmpty) {return;}
+		this.plugin.settings.templateString = DEFAULT_TEMPLATE;
+		await this.plugin.saveSettings();
+		this.editingTemplate = false;
+		this.refresh();
+	}
+
 	// Swap the picker and the connected row after the folder went missing or came
 	// back. Every row is already rendered, hidden or not, so this is only a
 	// visibility change: refreshDomState() re-runs the visible() predicates and
@@ -538,6 +575,7 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 		this.syncButton = null;
 		this.syncDesc = null;
 		this.shownLoss = null;
+		this.shownEmpty = null;
 		for (const row of this.openScans) {row.shown = null;}
 		this.teardownPreview();
 		// Settings closed: whatever is in the fields now is final.
@@ -1195,6 +1233,8 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 				render: (setting) => {
 					setting.setClass('papersync-warning-row');
 					setting.setClass('papersync-template-conflict');
+					this.conflictRow = setting;
+					this.describeConflict();
 					const pick = (keep: 'mine' | 'other') => asyncHandler(async () => {
 						await this.plugin.resolveTemplateConflict(keep);
 						this.editingTemplate = false;
@@ -1202,6 +1242,18 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 					});
 					setting.addButton((button) => button.setButtonText('Keep this one').onClick(pick('mine')));
 					setting.addButton((button) => button.setButtonText('Use the other one').onClick(pick('other')));
+				},
+			},
+			{
+				name: STRINGS.SETTINGS_TEMPLATE_EMPTY_TITLE,
+				desc: STRINGS.SETTINGS_TEMPLATE_EMPTY_DESC,
+				searchable: false,
+				visible: () => (this.shownEmpty = this.showsEmptyTemplate()),
+				render: (setting) => {
+					setting.setClass('papersync-warning-row');
+					setting.setClass('papersync-template-empty');
+					this.emptyRow = setting;
+					setting.addButton((button) => button.setButtonText(STRINGS.SETTINGS_TEMPLATE_EMPTY_BUTTON).setCta().onClick(asyncHandler(() => this.useDefaultTemplate())));
 				},
 			},
 			{

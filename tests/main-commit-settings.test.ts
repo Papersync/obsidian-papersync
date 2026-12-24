@@ -25,7 +25,7 @@ describe('PaperSyncPlugin.commitSettings', () => {
 		const plugin = makePlugin();
 		await plugin.loadSettings();
 		const forceSyncNow = jest.fn().mockResolvedValue(undefined);
-		plugin.syncEngine = { forceSyncNow } as never;
+		plugin.syncEngine = { forceSyncNow, checkTemplate: jest.fn() } as never;
 		plugin.commitSettings();
 		plugin.settings.downloadImages = false;
 		plugin.commitSettings();

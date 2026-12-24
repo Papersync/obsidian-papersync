@@ -221,7 +221,7 @@ describe('settings edited on another computer while Obsidian runs', () => {
 	it('asks which template to keep when both were edited, and says it once', async () => {
 		const { plugin, disk } = boot(from018({ backendType: 'folder', folderPath: dir }));
 		await start(plugin);
-		const tab = { isEditingTemplate: true, showTemplateConflict: jest.fn(), update: jest.fn() };
+		const tab = { isEditingTemplate: true, showTemplateConflict: jest.fn(), updateTemplateState: jest.fn(), update: jest.fn() };
 		Object.assign(plugin, { settingsTab: tab });
 		plugin.settings.templateString = 'TYPED HERE';
 		await plugin.saveSettings();
@@ -245,7 +245,7 @@ describe('settings edited on another computer while Obsidian runs', () => {
 	it('Reset settings settles an open question about the template', async () => {
 		const { plugin, disk } = boot(from018({ backendType: 'folder', folderPath: dir }));
 		await start(plugin);
-		Object.assign(plugin, { settingsTab: { isEditingTemplate: true, showTemplateConflict: jest.fn(), update: jest.fn() } });
+		Object.assign(plugin, { settingsTab: { isEditingTemplate: true, showTemplateConflict: jest.fn(), updateTemplateState: jest.fn(), update: jest.fn() } });
 		plugin.settings.templateString = 'TYPED HERE';
 		disk.file = { ...(disk.file as object), templateString: 'EDITED ELSEWHERE' };
 		await plugin.onExternalSettingsChange();
@@ -264,7 +264,7 @@ describe('settings edited on another computer while Obsidian runs', () => {
 			getPlugin: () => ({ settings: { daily: { enabled: true, folder: 'PN', format: 'YYYY-MM-DD' } } }),
 		};
 		await start(plugin);
-		plugin.syncEngine = { stop: jest.fn() } as never;
+		plugin.syncEngine = { stop: jest.fn(), checkTemplate: jest.fn() } as never;
 		disk.file = { ...(disk.file as object), saveTo: '', customFolder: 'Papersync' };
 		await plugin.onExternalSettingsChange();
 		expect(plugin.engineConfig).toMatchObject({ saveTo: 'custom', customFolder: 'PN' });
@@ -390,7 +390,7 @@ describe('a settings file that is not there yet', () => {
 	it('looks for a locked file by itself until it can be read', async () => {
 		const { plugin, disk, startSync } = boot(undefined, lockedAtStart());
 		const update = jest.fn();
-		plugin.settingsTab = { update } as never;
+		plugin.settingsTab = { update, updateTemplateState: jest.fn() } as never;
 		await start(plugin);
 		await jest.advanceTimersByTimeAsync(60_000);
 		expect(startSync).not.toHaveBeenCalled();
@@ -437,7 +437,7 @@ describe('a settings file that is not there yet', () => {
 	it('Settings shows the connection when an edit replaced a damaged file', async () => {
 		const { plugin, startSync } = boot(undefined, lockedAtStart());
 		const update = jest.fn();
-		plugin.settingsTab = { update } as never;
+		plugin.settingsTab = { update, updateTemplateState: jest.fn() } as never;
 		await start(plugin);
 		plugin.settings.customFolder = 'Diary';
 		await plugin.saveSettings();

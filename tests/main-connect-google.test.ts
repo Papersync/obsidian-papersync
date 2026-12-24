@@ -35,7 +35,7 @@ describe('PaperSyncPlugin Google connection', () => {
 	it('switches to Drive and starts the cursor over once the sign-in succeeds', async () => {
 		const { plugin, startSync } = makePlugin(jest.fn().mockResolvedValue({}));
 		const stop = jest.fn();
-		plugin.syncEngine = { stop } as never;
+		plugin.syncEngine = { stop, checkTemplate: jest.fn() } as never;
 
 		await expect(plugin.connectGoogle()).resolves.toBe('connected');
 
@@ -51,7 +51,7 @@ describe('PaperSyncPlugin Google connection', () => {
 		const denied = createSyncError('token_revoked', 'Sign-in was cancelled at Google (access_denied)');
 		const { plugin, startSync } = makePlugin(jest.fn().mockRejectedValue(denied));
 		const stop = jest.fn();
-		plugin.syncEngine = { stop } as never;
+		plugin.syncEngine = { stop, checkTemplate: jest.fn() } as never;
 
 		await expect(plugin.connectGoogle()).rejects.toBe(denied);
 

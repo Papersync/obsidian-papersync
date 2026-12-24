@@ -32,6 +32,11 @@ export const LEGACY_TOKENS: Record<string, keyof TemplateContext> = {
 	separator: 'ps_separator',
 };
 
+/** Nothing would come out of it: scans wait until it is filled again. */
+export function isEmptyTemplate(template: string): boolean {
+	return template.trim() === '';
+}
+
 export function renderTemplate(template: string, context: TemplateContext): string {
 	// Every scan-supplied value is untrusted (see untrusted-text.ts). Title and
 	// summary are plain text, flattened and escaped; provider and model too, keeping

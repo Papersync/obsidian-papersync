@@ -17,6 +17,8 @@ export interface SyncStateSnapshot {
 	latePhotos: string[];
 	/** All that wait for their photo, late or not. They count as pending too. */
 	waitingForPhoto: number;
+	/** Nothing is imported while the template is empty. */
+	templateEmpty: boolean;
 }
 
 type SyncStateListener = (snapshot: SyncStateSnapshot) => void;
@@ -32,6 +34,7 @@ export class SyncState {
 	private _stuck: StuckScan[] = [];
 	private _latePhotos: string[] = [];
 	private _waitingForPhoto = 0;
+	private _templateEmpty = false;
 	private listeners: SyncStateListener[] = [];
 
 	constructor(lastSyncTimestamp: string) {
@@ -60,6 +63,7 @@ export class SyncState {
 			stuck: this._stuck,
 			latePhotos: this._latePhotos,
 			waitingForPhoto: this._waitingForPhoto,
+			templateEmpty: this._templateEmpty,
 		};
 	}
 
@@ -96,6 +100,12 @@ export class SyncState {
 		this._stuck = stuck;
 		this._latePhotos = latePhotos;
 		this._waitingForPhoto = waitingForPhoto;
+		this.notify();
+	}
+
+	setTemplateEmpty(empty: boolean): void {
+		this._templateEmpty = empty;
+		logger.info(empty ? 'Paused: the template is empty' : 'The template has text again');
 		this.notify();
 	}
 

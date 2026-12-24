@@ -23,6 +23,7 @@ describe('SyncState', () => {
 			stuck: [],
 			latePhotos: [],
 			waitingForPhoto: 0,
+			templateEmpty: false,
 		});
 	});
 

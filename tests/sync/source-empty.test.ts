@@ -20,7 +20,7 @@ const oauth = { getValidAccessToken: jest.fn().mockResolvedValue('token') } as u
 function engineFor(backend: SyncBackend): { engine: SyncEngine; state: SyncState } {
 	const state = new SyncState('');
 	const app = { vault: { getMarkdownFiles: () => [] } } as unknown as obsidian.App;
-	return { engine: new SyncEngine(backend, app, { downloadImages: true } as never, new ErrorHandler(), state), state };
+	return { engine: new SyncEngine(backend, app, { templateString: '{{ps_markdown}}', downloadImages: true } as never, new ErrorHandler(), state), state };
 }
 
 let notices: string[];
