@@ -242,4 +242,93 @@ describe('One vault on two computers', function () {
 		scan('RESTART');
 		expect(await noteFor('RESTART')).toContain('RESTARTED Body RESTART');
 	});
+
+	describe('a settings file that is damaged or cannot be written', function () {
+		const disable = async (): Promise<void> => {
+			await switchToMainWindow();
+			await browser.execute(async () => { await (window as unknown as { app: { plugins: { disablePlugin: (id: string) => Promise<void> } } }).app.plugins.disablePlugin('papersync'); });
+		};
+		const isSaid = (text: string): Promise<true | void> => browser.waitUntil(async () => {
+			await switchToMainWindow();
+			return browser.execute((t: string) => Array.from(document.querySelectorAll('.notice')).some((n) => (n.textContent ?? '').includes(t)), text);
+		}, { timeout: 15_000, interval: 200, timeoutMsg: `"${text}" was never said` });
+		async function choose(customFolder: string): Promise<void> {
+			await switchToMainWindow();
+			await browser.execute(async (folder: string) => {
+				const plugin = (window as unknown as { app: { plugins: { plugins: Record<string, { settings: object; saveSettings: () => Promise<void> }> } } }).app.plugins.plugins['papersync']!;
+				Object.assign(plugin.settings, { saveTo: 'custom', customFolder: folder });
+				await plugin.saveSettings();
+			}, customFolder);
+		}
+
+		it('half a file: it is said, nothing is imported, and it goes on when the file is whole', async function () {
+			await disable();
+			const good = fs.readFileSync(dataFile, 'utf-8');
+			const half = good.slice(0, 40);
+			fs.writeFileSync(dataFile, half);
+			scan('HALFFILE');
+			await enable();
+			await isSaid("can't read its settings file");
+			await browser.pause(1500); // longer than an import takes
+			expect(await filesContaining('Body HALFFILE')).toEqual([]);
+			expect(fs.readFileSync(dataFile, 'utf-8')).toBe(half);
+
+			fs.writeFileSync(dataFile, good);
+			await browser.waitUntil(async () => (await filesContaining('Body HALFFILE')).length === 1, { timeout: 20_000, interval: 300, timeoutMsg: 'the scan never came in' });
+			expect(fs.readFileSync(dataFile, 'utf-8')).toBe(good);
+		});
+
+		it('an edit over a damaged file keeps the damaged one beside it', async function () {
+			await disable();
+			const damaged = '{"templateString": "HALF';
+			fs.writeFileSync(dataFile, damaged);
+			await enable();
+			await isSaid("can't read its settings file");
+			await choose('AfterDamage');
+			const folder = path.dirname(dataFile);
+			const kept = fs.readdirSync(folder).filter((name) => name.startsWith('data.unreadable-'));
+			expect(kept.map((name) => fs.readFileSync(path.join(folder, name), 'utf-8'))).toEqual([damaged]);
+			expect(readData().customFolder).toBe('AfterDamage');
+		});
+
+		it('a file that cannot be written: it is said, and saved once it can be', async function () {
+			fs.chmodSync(dataFile, 0o444);
+			try {
+				await choose('WhileLocked');
+				await isSaid("couldn't save your settings");
+				expect(readData().customFolder).toBe('AfterDamage');
+			} finally {
+				fs.chmodSync(dataFile, 0o644);
+			}
+			await browser.waitUntil(() => readData().customFolder === 'WhileLocked', { timeout: 20_000, interval: 300, timeoutMsg: 'it was never saved' });
+		});
+	});
+
+	describe('an edit that arrives while a field is half typed', function () {
+		it('does not swallow the press of the button that ends the typing', async function () {
+			await configureFolderBackend({ folderPath: dir, targetFolder: 'TwoPress', attachmentsFolder: 'TwoPress/attachments', downloadImages: true });
+			await openPluginSettings();
+			await typeInto('.papersync-custom-folder input', 'Typing');
+			otherComputerSaves({ downloadImages: false });
+			await switchToMainWindow();
+			const plugin = (): Promise<{ downloadImages: boolean; backendType: string; customFolder: string }> => browser.execute(() => {
+				const { downloadImages, backendType, customFolder } = (window as unknown as { app: { plugins: { plugins: Record<string, { settings: { downloadImages: boolean; backendType: string; customFolder: string } }> } } }).app.plugins.plugins['papersync']!.settings;
+				return { downloadImages, backendType, customFolder };
+			});
+			await browser.waitUntil(async () => !(await plugin()).downloadImages, { timeout: 10_000, interval: 200, timeoutMsg: 'the edit from the other computer never arrived' });
+
+			// Leaving the field repaints the rows; the button must not be replaced between press and release.
+			await focusSettingsUI();
+			const at = await browser.execute(() => {
+				const button = Array.from(document.querySelectorAll('button')).find((b) => b.textContent === 'Change storage')!;
+				button.scrollIntoView({ block: 'center' });
+				const { x, y, width, height } = button.getBoundingClientRect();
+				return { x: Math.round(x + width / 2), y: Math.round(y + height / 2) };
+			});
+			await browser.action('pointer').move(at).down().pause(150).up().perform();
+			await switchToMainWindow();
+			await browser.waitUntil(async () => (await plugin()).backendType === 'none', { timeout: 5_000, interval: 100, timeoutMsg: 'the press did nothing' });
+			expect((await plugin()).customFolder).toBe('Typing');
+		});
+	});
 });

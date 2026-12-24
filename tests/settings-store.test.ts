@@ -15,6 +15,8 @@ class Vault {
 	writes = 0;
 	/** Obsidian swallows write errors: the write resolves and the file is as before. */
 	locked = false;
+	/** Half of what is written arrives: the disk is full. */
+	full = false;
 	kept: unknown[] = [];
 	get data(): Bag { return this.file as Bag; }
 }
@@ -43,7 +45,7 @@ class Computer {
 			},
 			writeFile: (data) => {
 				if (vault.locked) { return Promise.resolve(); }
-				vault.file = structuredCloneJson(data); vault.writes++;
+				vault.file = vault.full ? undefined : structuredCloneJson(data); vault.writes++;
 				vault.blink = vault.blinkAfterWrite; vault.blinkAfterWrite = false;
 				return Promise.resolve();
 			},
@@ -262,6 +264,16 @@ describe('two computers running at the same time', () => {
 		expect(vault.data).toMatchObject({ customFolder: 'Diary', customFileName: 'Inbox', templateString: FILE_018.templateString });
 	});
 
+	it('while the disk is full, what our own writes left behind is not put aside every time', async () => {
+		const { vault, a } = await pair();
+		vault.full = true;
+		for (const customFolder of ['One', 'Two', 'Three']) { await a.edit({ customFolder }); }
+		expect([a.saved, vault.kept.length]).toEqual([false, 0]);
+		vault.full = false;
+		await a.edit({});
+		expect([a.saved, vault.kept.length, vault.data.customFolder]).toEqual([true, 0, 'Three']);
+	});
+
 	it('text that is still being typed is never written, and imports use the finished value from there', async () => {
 		const { vault, a, b } = await pair();
 		a.settings.customFolder = 'Jo'; // typed, the field not left yet
@@ -323,6 +335,19 @@ describe('two computers running at the same time', () => {
 			expect(a.store.templateConflict).toBe(true);
 			expect(a.settings.templateString).toBe('TYPED ON A');
 			expect(vault.data).toMatchObject({ customFolder: 'Diary', templateString: DEFAULT_SETTINGS.templateString });
+		});
+
+		it('text typed before the late file is there is not replaced by an older draft', async () => {
+			const vault = new Vault();
+			const a = new Computer(vault);
+			a.draft = 'AN OLDER DRAFT';
+			vault.file = undefined; // locked
+			await a.start();
+			a.settings.templateString = 'TYPED NOW';
+			vault.file = { ...FILE_018, templateString: 'ON DISK' };
+			await a.fileChanged();
+			expect(a.settings.templateString).toBe('TYPED NOW');
+			expect([a.store.templateConflict, a.finished.templateString]).toEqual([true, 'ON DISK']);
 		});
 
 		it('is over when the late file holds the text typed here, and after a reset whatever was read', async () => {
@@ -459,6 +484,18 @@ describe('the connection 0.1.8 left in the file', () => {
 		vault.locked = false;
 		await a.edit({});
 		expect(vault.data).not.toHaveProperty('folderPath');
+	});
+
+	it('is taken out once: what an older version on another computer writes later stays', async () => {
+		const vault = new Vault();
+		vault.file = { ...FILE_018 };
+		const a = await new Computer(vault).start();
+		a.store.confirmConnection(a.settings);
+		await a.edit(FOLDER_B);
+		expect(vault.data).not.toHaveProperty('folderPath');
+		Object.assign(vault.data, FOLDER_A);
+		await a.edit({ customFolder: 'Diary' });
+		expect(vault.data).toMatchObject({ ...FOLDER_A, customFolder: 'Diary' });
 	});
 
 	it('stays when it is another computer\'s, or when only the progress changed', async () => {

@@ -68,7 +68,10 @@ describe('SyncEngine reruns and retries', () => {
 	});
 	afterEach(() => { jest.useRealTimers(); });
 
-	it('runs one more discovery after a batch when another arrived meanwhile', async () => {
+	it.each([
+		['scans that the source found', (backend: Backend) => backend.discovered([ref('late')])],
+		['a Sync now', (_backend: Backend, engine: SyncEngine) => engine.forceSyncNow()],
+	])('runs one more discovery after a batch for %s meanwhile', async (_name, meanwhile) => {
 		const backend = makeBackend();
 		let release!: () => void;
 		(backend.fetchScan as jest.Mock).mockImplementationOnce(() => new Promise<ScanFile>((resolve) => { release = () => resolve(scan); }));
@@ -77,9 +80,8 @@ describe('SyncEngine reruns and retries', () => {
 
 		const first = backend.discovered([ref('early')]);
 		await jest.advanceTimersByTimeAsync(0);
-		await backend.discovered([ref('late')]); // dropped before: the lock is held
-		await engine.forceSyncNow(); // a Sync now during the batch asks for the same rerun
-		expect(backend.discoverUnsynced).not.toHaveBeenCalled();
+		await meanwhile(backend, engine);
+		expect(backend.discoverUnsynced).not.toHaveBeenCalled(); // the batch holds the lock
 
 		release();
 		await first;

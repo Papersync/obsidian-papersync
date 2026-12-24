@@ -108,9 +108,22 @@ export const Platform = {
 
 export const requireApiVersion = jest.fn(() => true);
 
-export const requestUrl = jest.fn(() =>
+// Tests say what is answered. As in Obsidian, an answer of 400 and up is an error, unless the
+// request says `throw: false`.
+export const requestUrl = new Proxy(jest.fn((_request: string | { throw?: boolean }) =>
 	Promise.resolve({ json: {}, arrayBuffer: new ArrayBuffer(0), status: 200 })
-);
+), {
+	apply: (answer, self, args: [string | { throw?: boolean }]) => {
+		const answered = Reflect.apply(answer, self, args) as Promise<{ status?: number } | undefined> | undefined;
+		const [request] = args;
+		if (typeof answered?.then !== 'function' || (typeof request === 'object' && request.throw === false)) {return answered;}
+		return answered.then((response) => {
+			const status = response?.status ?? 200;
+			if (status >= 400) {throw Object.assign(new Error(`Request failed, status ${status}`), { status });}
+			return response;
+		});
+	},
+});
 
 export class Component {
 	load() { /* no-op */ }

@@ -121,6 +121,17 @@ describe('OAuthManager.startAuthFlow — callback HTTP server', () => {
 		flowPromise.catch(() => undefined);
 	});
 
+	it('listens on this computer only', async () => {
+		const listen = jest.spyOn(http.Server.prototype, 'listen');
+		const mgr = new OAuthManager(makePlugin(), 'client-id');
+		const { flowPromise } = await captureAuthUrl(mgr);
+		const addresses = listen.mock.calls.map(([, address]) => address as unknown);
+		mgr.cleanup();
+		flowPromise.catch(() => undefined);
+		listen.mockRestore();
+		expect(addresses).toEqual(['127.0.0.1']);
+	});
+
 	it('returns 204 for non-/callback requests', async () => {
 		const mgr = new OAuthManager(makePlugin(), 'client-id');
 		const { port, flowPromise } = await captureAuthUrl(mgr);

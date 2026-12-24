@@ -560,6 +560,10 @@ describe('NoteCreator', () => {
 			expect(content.split(title)).toHaveLength(40_001);
 		}, QUICK_TIMEOUT_MS);
 
+		it('keeps what the template says beside the photo, in a callout too', async () => {
+			expect(await renderWithoutPhoto('> [!note] Page\n> Original: ![[{{ps_image_file}}]] (keep)\n')).toBe('> [!note] Page\n> Original: (keep)\n\n# Test Notes\n\nSome content here.\n');
+		});
+
 		it('drops a sized embed line and an inline empty embed', async () => {
 			const content = await renderWithoutPhoto('{{ps_markdown}}\n![[{{ps_image_file}}|300]]\nSee ![[{{ps_image_file}}]] here\n');
 

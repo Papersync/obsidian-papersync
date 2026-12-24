@@ -74,7 +74,11 @@ describe('FolderBackend.fetchImage', () => {
 		spy.mockRestore();
 	});
 
-	it.each([['grows', (file: string) => fs.appendFileSync(file, ' more')], ['is taken away', (file: string) => fs.rmSync(file)]])('nor is one that %s while it is read', async (_name, change) => {
+	it.each([
+		['grows', (file: string) => fs.appendFileSync(file, ' more')],
+		['grows and keeps its time', (file: string) => { fs.appendFileSync(file, ' more'); fs.utimesSync(file, 1000, 1000); }],
+		['is taken away', (file: string) => fs.rmSync(file)],
+	])('nor is one that %s while it is read', async (_name, change) => {
 		const imagePath = path.join(tmp, 'scan.jpg');
 		fs.writeFileSync(imagePath, 'first half');
 		fs.utimesSync(imagePath, 1000, 1000);

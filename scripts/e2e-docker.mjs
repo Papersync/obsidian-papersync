@@ -3,7 +3,8 @@
 // The E2E suite in Linux containers: no window opens on this computer and nothing in this
 // folder changes, except e2e-results/ (one log per container, a picture of every red test).
 // Each container has its own display, vault and temp folder, and takes a share of the spec
-// files for one Obsidian version. Only containers started here are ever stopped.
+// files for one Obsidian version. The latest row runs in Los Angeles time, as in CI: which day a
+// scan belongs to is a question of the user's own clock. Only containers started here are ever stopped.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -84,7 +85,7 @@ function run({ name, row, specs: mine }) {
 	const from = Date.now();
 	const file = fs.createWriteStream(log);
 	const child = spawn('docker', container(name, [
-		'--env', `OBSIDIAN_E2E_ROW=${row}`, '--env', 'OBSIDIAN_E2E_OUT=/out', IMAGE, ...mine.flatMap((spec) => ['--spec', `./test/e2e/${spec}`]),
+		'--env', `OBSIDIAN_E2E_ROW=${row}`, '--env', 'OBSIDIAN_E2E_OUT=/out', '--env', `TZ=${row === 'latest' ? 'America/Los_Angeles' : 'UTC'}`, IMAGE, ...mine.flatMap((spec) => ['--spec', `./test/e2e/${spec}`]),
 	], ['--volume', `${out}:/out`]), { stdio: ['ignore', 'pipe', 'pipe'] });
 	child.stdout.pipe(file);
 	child.stderr.pipe(file);
@@ -93,8 +94,14 @@ function run({ name, row, specs: mine }) {
 			// eslint-disable-next-line no-control-regex
 			const text = fs.readFileSync(log, 'utf-8').replace(/\x1b\[[0-9;]*m/g, '');
 			const passed = [...text.matchAll(/\] PASSED in .*\/([\w-]+)\.e2e\.ts/g)].map((m) => m[1]);
+			// Nothing is shown by a file in which every test was skipped.
+			const skipped = [...text.matchAll(/^» test\/e2e\/([\w-]+)\.e2e\.ts$([\s\S]*?)^(?:-{20,}|Spec Files)/gm)].flatMap(([, spec, said]) => {
+				const tests = /^(\d+) skipped/m.exec(said)?.[1];
+				return tests === undefined ? [] : [{ spec, tests, all: !/^\d+ passing/m.test(said) }];
+			});
+			const nothingShown = skipped.filter(({ all }) => all).length;
 			const red = mine.map((spec) => spec.replace('.e2e.ts', '')).filter((spec) => !passed.includes(spec));
-			console.log(`${code === 0 && red.length === 0 ? 'green' : 'RED  '} ${name}: ${passed.length} of ${mine.length} files, ${Math.round((Date.now() - from) / 1000)} s${red.length > 0 ? `, red: ${red.join(', ')}` : ''}`);
+			console.log(`${code === 0 && red.length === 0 ? 'green' : 'RED  '} ${name}: ${passed.length - nothingShown} of ${mine.length} files passed, ${Math.round((Date.now() - from) / 1000)} s${skipped.map(({ spec, tests, all }) => `, SKIPPED: ${all ? 'all ' : ''}${tests} in ${spec}`).join('')}${red.length > 0 ? `, red: ${red.join(', ')}` : ''}`);
 			resolve(code === 0 && red.length === 0);
 		});
 	});
