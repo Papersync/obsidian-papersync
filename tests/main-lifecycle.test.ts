@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as obsidian from 'obsidian';
+import manifest from '../manifest.json';
 import PaperSyncPlugin from '@/main';
 import { DEFAULT_SETTINGS, PaperSyncSettingTab } from '@/settings';
 import type { SyncEngine } from '@/sync/sync-engine';
@@ -23,10 +24,12 @@ let disk: { file: object; writes: number; refuses: boolean };
 let layoutIsReady: () => void;
 let quit: (tasks: QuitTasks) => void;
 let started: PaperSyncPlugin[];
+let opened: string[];
 
 /** Obsidian starts with the plugin on, and has not read the notes of the vault yet. */
-async function start(): Promise<PaperSyncPlugin> {
-	const app = Object.assign(vault.app, deviceStorage({ 'papersync-connection': { setupComplete: true, backendType: 'folder', folderPath: dir, folderType: 'custom', lastSyncTimestamp: '', lastSyncAt: 0 } }), {
+async function start(setupComplete = true): Promise<PaperSyncPlugin> {
+	const app = Object.assign(vault.app, deviceStorage(setupComplete ? { 'papersync-connection': { setupComplete, backendType: 'folder', folderPath: dir, folderType: 'custom', lastSyncTimestamp: '', lastSyncAt: 0 } } : {}), {
+		setting: { open: () => opened.push('Settings'), openTabById: (id: string) => opened.push(id) },
 		workspace: {
 			onLayoutReady: (ready: () => void) => { layoutIsReady = ready; },
 			on: (_name: 'quit', callback: typeof quit) => { quit = callback; },
@@ -58,6 +61,7 @@ beforeEach(() => {
 	vault = new FakeVault();
 	said = [];
 	started = [];
+	opened = [];
 	disk = { file: { ...DEFAULT_SETTINGS, saveTo: 'custom', customFolder: 'Notes', downloadImages: false }, writes: 0, refuses: false };
 	jest.spyOn(obsidian, 'Notice').mockImplementation(function (message: string | DocumentFragment) {
 		said.push(typeof message === 'string' ? message : message.textContent ?? '');
@@ -130,6 +134,18 @@ describe('once the plugin is turned off', () => {
 	});
 });
 
+it('nothing is imported or saved when the plugin is turned off before Obsidian knows the notes', async () => {
+	Object.assign(disk.file, { saveTo: '' }); // where scans go is decided, and saved, by the first import
+	scanArrives('a');
+	const plugin = await start();
+	plugin.onunload();
+	await diskAtRest();
+	const { writes } = disk;
+	layoutIsReady();
+	await wait(5_000);
+	expect([plugin.syncEngine, notes(), disk.writes]).toEqual([null, '', writes]);
+});
+
 it('an error is said again when sync was started again and still has it', async () => {
 	const plugin = await start();
 	fs.rmSync(dir, { recursive: true });
@@ -139,4 +155,28 @@ it('an error is said again when sync was started again and still has it', async 
 		expect(said).toEqual(Array(times).fill(STRINGS.NOTICE_FOLDER_MISSING));
 	}
 	plugin.onunload();
+});
+
+it('the first start opens Settings half a second later, unless the plugin is off again by then', async () => {
+	disk.file = { ...DEFAULT_SETTINGS };
+	(await start(false)).onunload();
+	await wait(1_000);
+	expect(opened).toEqual([]);
+	await start(false);
+	await wait(1_000);
+	expect(opened).toEqual(['Settings', 'papersync']);
+});
+
+it('on an Obsidian that is too old it says so, and nothing else happens', async () => {
+	jest.mocked(obsidian.requireApiVersion).mockReturnValueOnce(false);
+	scanArrives('a');
+	layoutIsReady = () => undefined;
+	const plugin = await start();
+	expect(obsidian.requireApiVersion).toHaveBeenLastCalledWith(manifest.minAppVersion);
+	expect(said).toEqual([STRINGS.NOTICE_OBSIDIAN_VERSION]);
+	layoutIsReady();
+	await wait(5_000);
+	plugin.onunload();
+	await diskAtRest();
+	expect([plugin.syncEngine, notes(), disk.writes]).toEqual([null, '', 0]);
 });

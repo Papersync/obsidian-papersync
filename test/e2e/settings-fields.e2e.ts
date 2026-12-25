@@ -3,7 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import {
 	MINIMAL_JPEG, browseToFolder, clickButtonWhenPresent, closeSettings, closeSettingsIfOpen, configureFolderBackend, focusSettingsUI, forgetConnection, isoStamp,
-	leaveField, openPluginSettings, readNotes, switchToMainWindow, syncNow, triggerSyncNow, typeInto, vaultBasePath, visibleSettingNames, waitForPlugin, writeScan,
+	leaveField, openPluginSettings, pressBrowse, readNotes, switchToMainWindow, syncNow, triggerSyncNow, typeInto, vaultBasePath, visibleSettingNames, waitForPlugin, writeScan,
 } from './helpers';
 import { FakeGoogle } from './fake-google';
 
@@ -127,6 +127,17 @@ describe('Settings fields and buttons', function () {
 			await browser.pause(1000); // it opens Settings by itself half a second after such a start
 		});
 
+		it('Browse that is cancelled, or that the system refuses, connects nothing', async function () {
+			await openPluginSettings();
+			await pressBrowse({ canceled: true, filePaths: [] }, () => browser.pause(500));
+			expect(await notices()).not.toContain('folder browser');
+			await pressBrowse('no dialog here', async () => {
+				await browser.waitUntil(async () => (await notices()).includes('Could not open the folder browser: no dialog here'), { timeout: 5000, interval: 100, timeoutMsg: 'nothing was said' });
+			});
+			expect(await notices()).not.toContain('Now watching');
+			expect([await setting('backendType'), await setting('folderPath')]).toEqual(['none', '']);
+		});
+
 		it('Browse on the folder above the scans connects the scans', async function () {
 			const above = path.join(vault, 'Above');
 			const scans = path.join(above, 'Papersync');
@@ -135,6 +146,50 @@ describe('Settings fields and buttons', function () {
 			await openPluginSettings();
 			await browseToFolder(above, scans);
 			await browser.waitUntil(async () => (await readNotes('')).includes('Body ABOVE'), { timeout: 15_000, interval: 300, timeoutMsg: 'the scan never came in' });
+		});
+	});
+
+	describe('Settings closed at once', function () {
+		let errors: string[] = [];
+		// Presses in the page and closes Settings in the same moment, faster than any driver can.
+		async function pressAndClose(act: 'Sync now' | 'daily' | 'custom'): Promise<void> {
+			await openPluginSettings();
+			await switchToMainWindow();
+			errors = await browser.execute(async (what: string) => {
+				const { setting } = (window as unknown as { app: { setting: { activeTab: { containerEl: HTMLElement }; close: () => void } } }).app;
+				const page = setting.activeTab.containerEl;
+				const said: string[] = [];
+				const real = console.error;
+				console.error = (...args: unknown[]) => { said.push(args.map(String).join(' ')); };
+				if (what === 'Sync now') {
+					Array.from(page.querySelectorAll('button')).find((b) => b.textContent === what)!.click();
+				} else {
+					const choice = page.querySelector<HTMLSelectElement>('.papersync-save-to select')!;
+					choice.value = what;
+					choice.dispatchEvent(new Event('change'));
+				}
+				setting.close();
+				await new Promise((resolve) => window.setTimeout(resolve, 1000));
+				console.error = real;
+				return said;
+			}, act);
+		}
+
+		it('after Sync now: the sync runs to its end', async function () {
+			await configureFolderBackend({ folderPath: dir, targetFolder: 'ClosedAtOnce' });
+			const before = Date.now();
+			await pressAndClose('Sync now');
+			expect(await setting('lastSyncAt')).toBeGreaterThan(before);
+			expect(errors).toEqual([]);
+		});
+
+		it('after a pick in Save scans to: the pick is saved', async function () {
+			await configureFolderBackend({ folderPath: dir, targetFolder: 'ClosedAtOnce' });
+			await pressAndClose('daily');
+			await waitUntilSaved('saveTo', 'daily');
+			expect(errors).toEqual([]);
+			await pressAndClose('custom');
+			await waitUntilSaved('saveTo', 'custom');
 		});
 	});
 
@@ -164,11 +219,30 @@ describe('Settings fields and buttons', function () {
 			expect(await visibleSettingNames()).toContain('Sync');
 		});
 
+		it('Select connects it, and the scans in it come in', async function () {
+			writeScan(scans, 'found-1', { version: 1, createdAt: new Date().toISOString(), markdown: 'Body FOUND', confidence: 90, provider: 'claude', model: 'm', imageFileName: 'found-1.jpg' });
+			await clickButtonWhenPresent('Select');
+			await waitForSetting('folderPath', scans);
+			await browser.waitUntil(async () => (await readNotes('')).includes('Body FOUND'), { timeout: 15_000, interval: 300, timeoutMsg: 'the scan never came in' });
+		});
+
 		it('Select connects it, and makes the Papersync folder when that is gone meanwhile', async function () {
 			fs.rmSync(scans, { recursive: true });
 			await clickButtonWhenPresent('Select');
 			await waitForSetting('folderPath', scans);
 			expect(fs.statSync(scans).isDirectory()).toBe(true);
+		});
+
+		it('Select says so, and connects nothing, when the Papersync folder can\'t be made', async function () {
+			fs.rmSync(scans, { recursive: true });
+			fs.chmodSync(path.dirname(scans), 0o555);
+			try {
+				await clickButtonWhenPresent('Select');
+				await browser.waitUntil(async () => (await notices()).includes(`Could not create ${scans}. Check the folder permissions`), { timeout: 5000, interval: 100, timeoutMsg: 'nothing was said' });
+				expect(await setting('backendType')).toBe('none');
+			} finally {
+				fs.chmodSync(path.dirname(scans), 0o755);
+			}
 		});
 
 		it('Select says so, and connects nothing, when the sync app itself is gone', async function () {
