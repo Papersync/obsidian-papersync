@@ -690,3 +690,29 @@ describe('a fresh install', () => {
 			expect(b.settings.setupComplete).toBe(false);
 		});
 });
+
+it('serializes a second save while the first write is pending', async () => {
+	const vault = new Vault();
+	const computer = await new Computer(vault).start();
+	const { settings, store } = computer;
+	const write = store['io'].writeFile;
+	let release!: () => void;
+	const pending = new Promise<void>((resolve) => { release = resolve; });
+	let writing!: () => void;
+	const started = new Promise<void>((resolve) => { writing = resolve; });
+	jest.spyOn(store['io'], 'writeFile').mockImplementationOnce(async (data) => {
+		writing();
+		await pending;
+		return write(data);
+	});
+	settings.customFolder = 'One';
+	const first = store.saveShared(settings, settings);
+	await started;
+	settings.customFileName = 'Two';
+	const second = store.saveShared(settings, settings);
+	await new Promise((resolve) => window.setTimeout(resolve, 0));
+	release();
+	expect((await first).saved).toBe(true);
+	expect((await second).saved).toBe(true);
+	expect(vault.data).toMatchObject({ customFolder: 'One', customFileName: 'Two' });
+});

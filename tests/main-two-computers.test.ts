@@ -560,3 +560,37 @@ describe('a settings file that is not there yet', () => {
 		expect(startSync).not.toHaveBeenCalled();
 	});
 });
+
+it('a guess does not replace the destination another computer chose since startup', async () => {
+	const { plugin, disk } = boot(SHARED_DEFAULTS);
+	Object.assign(plugin.app, { internalPlugins: { getPluginById: () => ({ enabled: true }) } });
+	await plugin.loadSettings();
+	disk.file = SHARED;
+	await plugin.resolveScanDestination();
+	expect(plugin.settings).toMatchObject({ saveTo: SHARED.saveTo, customFolder: SHARED.customFolder });
+	expect(disk.writes).toBe(0);
+});
+
+it.each(['here', 'elsewhere'])('a new Drive interval set %s takes effect at once', async (where) => {
+	const { plugin, disk } = boot({ ...SHARED, drivePollInterval: 3600 });
+	await plugin.loadSettings();
+	Object.assign(plugin.settings, { backendType: 'drive', setupComplete: true });
+	const asked = jest.fn().mockRejectedValue(new Error('offline'));
+	plugin.oauthManager = { isAuthenticated: true, getValidAccessToken: asked } as never;
+	await PaperSyncPlugin.prototype.startSync.call(plugin);
+	try {
+		await jest.advanceTimersByTimeAsync(60_000);
+		expect(asked).toHaveBeenCalledTimes(1);
+		if (where === 'here') {
+			plugin.settings.drivePollInterval = 10;
+			await plugin.saveSettings();
+		} else {
+			disk.file = { ...SHARED, drivePollInterval: 10 };
+			await plugin.onExternalSettingsChange();
+		}
+		await jest.advanceTimersByTimeAsync(60_000);
+		expect(asked).toHaveBeenCalledTimes(7);
+	} finally {
+		plugin.stopSync();
+	}
+});

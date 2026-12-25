@@ -3,7 +3,7 @@
 // download failure. Refs carry Drive's modifiedTime as their revision.
 import { requestUrl } from 'obsidian';
 import { DriveBackend } from '@/sync/drive-backend';
-import type { OAuthManager } from '@/auth/oauth-manager';
+import { OAuthManager } from '@/auth/oauth-manager';
 
 const mockedRequestUrl = requestUrl as jest.MockedFunction<typeof requestUrl>;
 const oauth = { getValidAccessToken: jest.fn().mockResolvedValue('tok') } as unknown as OAuthManager;
@@ -52,4 +52,17 @@ describe('DriveBackend removed and changed files', () => {
 		const listUrl = String((mockedRequestUrl.mock.calls[1]![0] as { url: string }).url);
 		expect(decodeURIComponent(listUrl)).toContain('fields=files(id,name,createdTime,modifiedTime,size)');
 	});
+});
+
+it('refreshes a rejected access token on the very next request', async () => {
+	const account = new OAuthManager({} as never, 'client');
+	account.restoreFromToken('refresh');
+	mockedRequestUrl.mockReset()
+		.mockResolvedValueOnce({ status: 200, json: { access_token: 'first', expires_in: 3600 } } as never)
+		.mockResolvedValueOnce({ status: 401, json: {} } as never)
+		.mockResolvedValueOnce({ status: 200, json: { access_token: 'second', expires_in: 3600 } } as never);
+	await expect(new DriveBackend(account, 30).fetchScan(ref)).rejects.toMatchObject({ status: 401 });
+	await expect(account.getValidAccessToken()).resolves.toBe('second');
+	account.rejectAccessToken('Bearer first');
+	await expect(account.getValidAccessToken()).resolves.toBe('second');
 });

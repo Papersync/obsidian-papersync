@@ -165,6 +165,7 @@ export class DriveBackend implements SyncBackend {
 		} catch (err) {
 			throw createSyncError('network_timeout', `Drive request failed: ${errorMessage(err)}`);
 		}
+		if (response.status === 401) {this.oauthManager.rejectAccessToken(params.headers!.Authorization!);}
 		if (response.status >= 400) {
 			let detail = `status ${response.status}`;
 			let reason: string | undefined;
