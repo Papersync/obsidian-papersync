@@ -18,7 +18,7 @@
 		"test:release": "node --test scripts/release.test.mjs",
 		"version": "node version-bump.mjs && git add manifest.json versions.json README.md",
 		"release": "bash scripts/release.sh",
-		"lint": "eslint .",
+		"lint": "eslint . --max-warnings 0",
 		"format": "prettier --write src/ tests/"
 	},
 	"keywords": [
