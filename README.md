@@ -10,7 +10,7 @@
   <img alt="License MIT" src="https://img.shields.io/badge/license-MIT-blue">
   <img alt="Obsidian 1.13.4+" src="https://img.shields.io/badge/Obsidian-1.13.4%2B-7c3aed">
   <img alt="Desktop" src="https://img.shields.io/badge/platform-desktop-lightgrey">
-  <a href="https://github.com/Papersync/obsidian-papersync/actions/workflows/verify.yml"><img alt="Coverage 99%" src="https://img.shields.io/badge/coverage-99%25-brightgreen"></a>
+  <a href="https://github.com/Papersync/obsidian-papersync/actions/workflows/verify.yml"><img alt="Coverage 100%" src="https://img.shields.io/badge/coverage-100%25-brightgreen"></a>
   <img alt="No telemetry" src="https://img.shields.io/badge/telemetry-none-success">
 </p>
 

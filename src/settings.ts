@@ -611,24 +611,11 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 
 	private async browseForFolder(): Promise<void> {
 		try {
-			const electron = (
-				window as unknown as {
-					require?: (mod: string) => {
-						remote?: {
-							dialog: {
-								showOpenDialog: (opts: {
-									properties: string[];
-								}) => Promise<{ canceled: boolean; filePaths: string[] }>;
-							};
-						};
-					};
-				}
-			).require?.('electron');
-			const dialog = electron?.remote?.dialog;
-			if (!dialog) {
-				new Notice('Folder browser not available');
-				return;
-			}
+			const { dialog } = (window as unknown as {
+				require: (mod: 'electron') => {
+					remote: { dialog: { showOpenDialog: (opts: { properties: string[] }) => Promise<{ canceled: boolean; filePaths: string[] }> } };
+				};
+			}).require('electron').remote;
 			const result = await dialog.showOpenDialog({ properties: ['openDirectory'] });
 			if (result.canceled || !result.filePaths[0]) {
 				return;
@@ -685,12 +672,9 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 		setting.addButton((button) => {
 			button.setCta().onClick(
 				asyncHandler(async () => {
-					if (!this.plugin.syncEngine || this.plugin.syncState.isSyncing) {
-						return;
-					}
 					this.setSyncBusy(true);
 					await new Promise((r) => window.setTimeout(r, 50));
-					await this.plugin.syncEngine.forceSyncNow();
+					await this.plugin.syncEngine?.forceSyncNow();
 					this.setSyncBusy(false);
 				})
 			);
@@ -857,50 +841,26 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 	}
 
 	getControlValue(key: string): unknown {
-		const s = this.plugin.settings;
-		switch (key) {
-			case 'downloadImages':
-				return s.downloadImages;
-			case 'attachmentsFolder':
-				return s.attachmentsFolder;
-			// The control is a text field, so hand back a string rather than the
-			// number we store; the framework would otherwise seed it as "[object]".
-			case 'drivePollInterval':
-				return String(s.drivePollInterval);
-			default:
-				return undefined;
-		}
+		const value = this.plugin.settings[key as RuledSetting | 'downloadImages'];
+		// The poll interval is typed into a text field, which shows a number as "[object]".
+		return typeof value === 'number' ? String(value) : value;
 	}
 
-	async setControlValue(key: string, value: unknown): Promise<void> {
-		const s = this.plugin.settings;
-		switch (key) {
-			case 'attachmentsFolder':
-				s.attachmentsFolder = String(value);
-				this.allowed = { key, text: String(value) };
-				break;
-			case 'drivePollInterval': {
-				// validate() already rejects anything out of range, so by here the
-				// value parses; guard anyway rather than persist a NaN.
-				const parsed = parseInt(String(value), 10);
-				if (isNaN(parsed) || parsed < MIN_POLL_INTERVAL_S || parsed > MAX_POLL_INTERVAL_S) {
-					return;
-				}
-				s.drivePollInterval = parsed;
-				this.allowed = { key, text: String(value) };
-				break;
-			}
-			// Toggling image saving changes which other rows are visible, so it goes
-			// through the shared handler that persists AND re-renders.
-			case 'downloadImages':
-				return this.setDownloadImages(Boolean(value));
-			default:
-				return;
+	// Obsidian hands over what the rule of the row allows, nothing else. A typed text is
+	// unfinished: leaving the field saves it (see the constructor), as closing Settings does.
+	setControlValue(key: string, value: unknown): void | Promise<void> {
+		// Toggling image saving changes which other rows are visible, so it goes
+		// through the shared handler that persists AND re-renders.
+		if (key === 'downloadImages') {
+			return this.setDownloadImages(Boolean(value));
 		}
-		// While the field has the focus its text is unfinished; leaving it saves.
-		if (!this.containerEl.doc.activeElement?.matches(TEXT_FIELD)) {
-			await this.plugin.saveSettings();
+		const text = String(value);
+		if (key === 'drivePollInterval') {
+			this.plugin.settings.drivePollInterval = parseInt(text, 10);
+		} else {
+			this.plugin.settings.attachmentsFolder = text;
 		}
+		this.allowed = { key: key as RuledSetting, text };
 	}
 
 	// The mode that applies now: core Daily notes is read live, so turning it off

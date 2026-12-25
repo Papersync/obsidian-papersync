@@ -425,23 +425,30 @@ export function isoStamp(): string {
 // be driven, so only the dialog is replaced; the rest is the plugin's own path.
 // `connected`: the folder the plugin should end up with, when that is another one.
 export async function browseToFolder(dir: string, connected = dir): Promise<void> {
-	await switchToMainWindow();
-	await browser.execute((picked: string) => {
-		const w = window as unknown as { require: (mod: string) => unknown; __psRealRequire?: (mod: string) => unknown };
-		const real = w.__psRealRequire ?? w.require;
-		w.__psRealRequire = real;
-		w.require = (mod: string) => mod === 'electron'
-			? { remote: { dialog: { showOpenDialog: () => Promise.resolve({ canceled: false, filePaths: [picked] }) } } }
-			: real(mod);
-	}, dir);
-	try {
-		await focusSettingsUI();
-		await clickButtonWhenPresent('Browse');
+	await pressBrowse({ canceled: false, filePaths: [dir] }, async () => {
 		await switchToMainWindow();
 		await browser.waitUntil(async () => browser.execute((picked: string) => {
 			const ps = (window as unknown as { app: { plugins: { plugins: Record<string, { syncEngine: unknown; settings: { folderPath: string } }> } } }).app.plugins.plugins;
 			return !!ps['papersync']?.syncEngine && ps['papersync'].settings.folderPath === picked;
 		}, connected), { timeout: 10_000, interval: 100, timeoutMsg: `Browse never connected ${connected}` });
+	});
+}
+
+// Presses Browse; the system's folder dialog answers with `answer`, or fails with that message.
+export async function pressBrowse(answer: { canceled: boolean; filePaths: string[] } | string, done: () => Promise<void>): Promise<void> {
+	await switchToMainWindow();
+	await browser.execute((said: typeof answer) => {
+		const w = window as unknown as { require: (mod: string) => unknown; __psRealRequire?: (mod: string) => unknown };
+		const real = w.__psRealRequire ?? w.require;
+		w.__psRealRequire = real;
+		w.require = (mod: string) => mod === 'electron'
+			? { remote: { dialog: { showOpenDialog: () => typeof said === 'string' ? Promise.reject(new Error(said)) : Promise.resolve(said) } } }
+			: real(mod);
+	}, answer);
+	try {
+		await focusSettingsUI();
+		await clickButtonWhenPresent('Browse');
+		await done();
 	} finally {
 		await switchToMainWindow();
 		await browser.execute(() => {
