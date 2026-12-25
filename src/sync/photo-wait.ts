@@ -28,8 +28,15 @@ function overrideMs(supplier: GraceOverrideSupplier | undefined, windowMs: numbe
 	return value;
 }
 
+// Scans that are opened one after the other become late one after the other. Those that
+// are due this soon after the first one are said together with it, not one by one.
+const TOGETHER_MS = 5_000;
+
 // After the window the next tries come further and further apart, and stay at the last step.
 const OVERDUE_MS = [1_000, 2_000, 5_000, 30_000, 60_000, 300_000, 600_000] as const;
+
+// The end of a window that was over in an earlier look.
+const OVER = 0;
 
 interface Waiting {
 	until: number;
@@ -57,6 +64,18 @@ export class PhotoWait {
 	/** Those the user should know about: their window is over. */
 	get overdue(): string[] {
 		return [...this.waiting].filter(([, { until }]) => until <= Date.now()).map(([id]) => id);
+	}
+
+	/** `overdue`. The first window that ends takes those with it that end within the next seconds. */
+	endWindows(): string[] {
+		const now = Date.now();
+		if ([...this.waiting.values()].some(({ until }) => until !== OVER && until <= now)) {
+			for (const scan of this.waiting.values()) {
+				// One that names no photo keeps its whole window: after it the text is imported.
+				if (scan.named && scan.until <= now + TOGETHER_MS) {scan.until = OVER;}
+			}
+		}
+		return this.overdue;
 	}
 
 	has(id: string): boolean {

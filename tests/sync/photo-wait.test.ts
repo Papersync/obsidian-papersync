@@ -24,6 +24,33 @@ describe('a scan that names its photo', () => {
 		expect([photos.count, jest.getTimerCount()]).toEqual([0, 0]);
 	});
 
+	it('one that is late already does not pull others in before their time, and they are late together', () => {
+		const photos = new PhotoWait(jest.fn());
+		const lateAt = (ms: number): string[] => { jest.setSystemTime(T0 + ms); return photos.endWindows(); };
+		photos.wait(ref('old'), true);
+		expect(lateAt(PHOTO_WINDOW_MS)).toEqual(['old']);
+		photos.wait(ref('b'), true);
+		jest.setSystemTime(T0 + PHOTO_WINDOW_MS + 4_000);
+		photos.wait(ref('c'), true);
+		expect(lateAt(2 * PHOTO_WINDOW_MS - 1_000)).toEqual(['old']);
+		expect(lateAt(2 * PHOTO_WINDOW_MS)).toEqual(['old', 'b', 'c']);
+		photos.pause();
+	});
+
+	it('one that names no photo keeps its whole window when another becomes late just before', () => {
+		const photos = new PhotoWait(jest.fn());
+		photos.wait(ref('a'), true);
+		jest.setSystemTime(T0 + 1_000);
+		photos.wait(ref('b'), true);
+		photos.wait(ref('unnamed'), false);
+		jest.setSystemTime(T0 + PHOTO_WINDOW_MS - 1);
+		expect(photos.endWindows()).toEqual([]);
+		jest.setSystemTime(T0 + PHOTO_WINDOW_MS);
+		expect(photos.endWindows()).toEqual(['a', 'b']);
+		expect(photos.wait(ref('unnamed'), false)).toBe(true);
+		photos.pause();
+	});
+
 	it('is asked for less and less often, and never given up', async () => {
 		const at: number[] = [];
 		const photos = new PhotoWait(() => { at.push((Date.now() - T0 - PHOTO_WINDOW_MS) / 1000); return Promise.resolve(); });

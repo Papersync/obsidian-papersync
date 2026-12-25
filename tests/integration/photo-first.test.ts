@@ -271,8 +271,7 @@ describe('Add without photo', () => {
 		notices = [];
 		await wait(60_000);
 		expect(state.snapshot.latePhotos).toEqual(['other', 'scan']);
-		// Each is said once: together, or one by one when their windows end a moment apart.
-		expect([[STRINGS.NOTICE_PHOTO_LATE(2)], [STRINGS.NOTICE_PHOTO_LATE(1), STRINGS.NOTICE_PHOTO_LATE(1)]]).toContainEqual(notices);
+		expect(notices).toEqual([STRINGS.NOTICE_PHOTO_LATE(2)]);
 		writeText('fresh');
 		await sync();
 
@@ -320,6 +319,22 @@ describe('Add without photo', () => {
 		await settle(engine.addWithoutPhoto());
 		expect(vault.text.get(NOTE)).toContain(WHOLE);
 	});
+});
+
+it('photos that become late within seconds of each other are said together, one much later by itself', async () => {
+	const { sync, state } = computer();
+	for (const [id, after] of [['a', 0], ['b', 300], ['c', 4_000], ['d', 20_000]] as const) {
+		await jest.advanceTimersByTimeAsync(after);
+		writeText(id);
+		await sync();
+	}
+	// 24.3 s have passed since the first one was seen.
+	await wait(35_000);
+	expect([notices, state.snapshot.latePhotos]).toEqual([[], []]);
+	await wait(3_000);
+	expect([notices, state.snapshot.latePhotos]).toEqual([[STRINGS.NOTICE_PHOTO_LATE(3)], ['a', 'b', 'c']]);
+	await wait(60_000);
+	expect([notices, state.snapshot.latePhotos]).toEqual([[STRINGS.NOTICE_PHOTO_LATE(3), STRINGS.NOTICE_PHOTO_LATE(1)], ['a', 'b', 'c', 'd']]);
 });
 
 it('the message about a late photo is said once for each scan, not again after a restart', async () => {
