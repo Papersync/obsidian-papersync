@@ -612,6 +612,12 @@ describe('NoteCreator', () => {
 			expect(content).toBe(marked('## 14:30\n\n<\u200B%* x %\u200B>'));
 		});
 
+		it.each([
+			['![[{{ps_image_file}}]]', '~\u200B~~\nCode\n'],
+			['> [!note] Page\n> Original: ![[{{ps_image_file}}]] (keep)', '> [!note] Page\n> Original: (keep)\n\n~\u200B~~\nCode\n'],
+		])('neutralizes an unfinished fence when scan text is added after a template without a placeholder (%j)', async (template, expected) => {
+			expect(await renderWithoutPhoto(template, makeScanFile({ markdown: '~~~\nCode' }))).toBe(expected);
+		});
 		it('saves only the marker when nothing else is left', async () => {
 			const content = await renderWithoutPhoto('![[{{ps_image_file}}]]\n', makeScanFile({ markdown: '  ' }));
 

@@ -39,8 +39,9 @@ export function splitTemplate(template: string): SplitTemplate {
 		return JSON.parse(JSON.stringify(Object.fromEntries(chosen)), (_name, value: unknown) =>
 			(typeof value === 'string' ? fill(value, context) : value)) as Record<string, unknown>;
 	};
+	const body = template.slice(info.contentStart).replace(/^(?:[ \t]*\r?\n)+/, '');
 	return {
-		body: template.slice(info.contentStart).replace(/^(?:[ \t]*\r?\n)+/, ''),
+		body: body.trim() ? body : '{{ps_markdown}}',
 		properties: filled,
 	};
 }

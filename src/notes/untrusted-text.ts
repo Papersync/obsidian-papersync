@@ -253,13 +253,35 @@ function markBreaks({ source, pairs, cellBreaks, inAddress, breaks, instead }: S
 	for (const { index } of shown.matchAll(/%%(?=[ \t]*papersync:)/gi)) {breakAt(index + 2);}
 }
 
+const FENCE_LINE = /^((?:[ \t>]|(?:[-+*]|\d{1,9}[.)])(?=[ \t]))*)(`{3,}|~{3,})([^\r\n]*)$/;
+
+// Only an unfinished fence starting at column zero is a candidate. Give up when a
+// fence outside that block may belong to a container we aren't tracking.
+function breakUnclosedFence(text: string): string {
+	let open: { fence: string; at: number } | null = null;
+	for (const { 0: line, index } of text.matchAll(/[^\r\n]+/g)) {
+		const match = FENCE_LINE.exec(line);
+		if (!match) {continue;}
+		const [, prefix, fence, suffix] = match as unknown as [string, string, string, string];
+		if (open) {
+			if (/^ {0,3}$/.test(prefix) && fence.startsWith(open.fence) && /^[ \t]*$/.test(suffix)) {open = null;}
+		} else {
+			if (prefix !== '') {return text;}
+			// A backtick fence cannot have a backtick in its info string.
+			if (fence[0] === '~' || !suffix.includes('`')) {open = { fence, at: index + 1 };}
+		}
+	}
+	return open ? text.slice(0, open.at) + ZERO_WIDTH_SPACE + text.slice(open.at) : text;
+}
+
 /**
  * Scan text that can format, and nothing else. Headings, lists, tables, code, links, math
  * and media files of the vault stay. Not kept: tags that Templater reads, code blocks with a
  * language that is not plain, queries in code, HTML, and every other embed.
  */
-export function keepInert(text: string): string {
-	const source = text.replace(/\0/g, '');
+export function keepInert(text: string, { scanBody = false }: { scanBody?: boolean } = {}): string {
+	const clean = text.replace(/\0/g, '');
+	const source = scanBody ? breakUnclosedFence(clean) : clean;
 	const breaks = new Set<number>();
 	const instead = new Map<number, string>();
 	const scan: Scan = {

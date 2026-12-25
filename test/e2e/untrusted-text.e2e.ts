@@ -135,4 +135,51 @@ describe('Hostile scan text', function () {
 		const afterVictim = await waitForListed(FOLDER, 2);
 		expect(afterVictim.scans).toEqual([forger, victim]);
 	});
+
+	it('shows the photo and the next scan outside an unfinished fence in a list', async function () {
+		const folder = 'UnfinishedFence';
+		const first = `fenced-${isoStamp()}`;
+		const next = `next-${isoStamp()}`;
+		const nextText = 'The next scan is regular text.';
+		await setTemplate('- Scan:\n  {{ps_markdown}}\n\n![[{{ps_image_file}}]]');
+		await configureFolderBackend({ folderPath: dir, targetFolder: folder, attachmentsFolder: `${folder}/photos` });
+		const scan = { version: 1, confidence: 90, provider: 'test', model: 'fence-model' };
+		writeScan(dir, first, {
+			...scan,
+			createdAt: new Date().toISOString(),
+			markdown: `~~~\n${first}`,
+			imageFileName: `${first}.jpg`,
+		});
+		await triggerSyncNow();
+		await waitForListed(folder, 1);
+
+		writeScan(dir, next, {
+			...scan,
+			createdAt: new Date().toISOString(),
+			markdown: nextText,
+			imageFileName: `${next}.jpg`,
+		});
+		await triggerSyncNow();
+		const saved = await waitForNotes(folder, nextText, 30_000);
+		expect(saved).toContain(`~${Z}~~\n${first}`);
+		await waitForListed(folder, 2);
+
+		await browser.execute(async (parent: string) => {
+			const { workspace, vault } = (window as unknown as { app: {
+				workspace: { getLeaf: (n: boolean) => { openFile: (file: unknown, options: object) => Promise<void> } };
+				vault: { getMarkdownFiles: () => Array<{ path: string }> };
+			} }).app;
+			const note = vault.getMarkdownFiles().find((file) => file.path.startsWith(`${parent}/`));
+			await workspace.getLeaf(false).openFile(note, { active: true, state: { mode: 'preview', source: false } });
+		}, folder);
+
+		const readingView = '.workspace-leaf.mod-active .markdown-reading-view > .markdown-preview-view';
+		await browser.waitUntil(async () => browser.execute((selector: string, marker: string, file: string) => {
+			const view = document.querySelector(selector);
+			const photo = view?.querySelector(`img[src*="${file}"]`);
+			return !!view && !!photo && !photo.closest('pre, code')
+				&& (view as HTMLElement).innerText.includes(marker)
+				&& ![...view.querySelectorAll('pre, code')].some((code) => code.textContent?.includes(marker));
+		}, readingView, nextText, `papersync-${first}.jpg`), { timeout: 10_000, timeoutMsg: 'The photo and next scan never appeared outside code in Reading view' });
+	});
 });
