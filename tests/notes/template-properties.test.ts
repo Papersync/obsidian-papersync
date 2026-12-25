@@ -94,6 +94,14 @@ describe('a property that names the photo', () => {
 	});
 });
 
+it.each([undefined, 'Intro\n'])('keeps the transcription from a scan with a photo and a properties-only template (%j)', async (existing) => {
+	const vault = new FakeVault(existing === undefined ? {} : { [NOTE]: existing });
+	await add(vault, '---\ntags: [scan]\n---\n \n', 'Read the whole page.', undefined, new ArrayBuffer(4));
+	expect(body(vault)).toBe(existing === undefined ? 'Read the whole page.\n' : 'Intro\n\nRead the whole page.\n');
+	expect(vault.frontmatter(NOTE)).toEqual({ tags: ['scan'], 'papersync-scans': ['s'] });
+	expect([...vault.binary.keys()]).toEqual(['Files/papersync-s.jpg']);
+});
+
 it('a value without anything to fill in is kept as it is', () => {
 	const { properties } = splitTemplate('---\nwhen: 2026-01-01\ndone: true\nnone:\n---\n');
 	expect(Object.keys(properties({ ps_image_file: '' } as TemplateContext))).toEqual(['when', 'done', 'none']);

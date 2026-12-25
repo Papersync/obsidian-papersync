@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { configureFolderBackend, vaultBasePath, openPluginSettings, closeSettings, focusSettingsUI, switchToMainWindow, writeScan, triggerSyncNow, waitForNotes, isoStamp, leaveField, typeInto } from './helpers';
+import { readFile, scanAndWait, setDestination } from './destination-helpers';
 
 // The Template section only renders once a backend is connected, so this spec
 // connects the folder backend itself rather than skipping when it happens to
@@ -214,5 +215,26 @@ describe('Template editor', function () {
 			return (ps['papersync'] ?? ps['obsidian-papersync'])?.engineConfig.customFolder === 'TemplateTest';
 		}), { timeout: 10_000, interval: 250 });
 	});
+
+	it('imports the transcription when the template has only properties', async function () {
+		const original = await (await browser.$('.papersync-template-editor')).getValue();
+		try {
+			await typeInto('.papersync-template-editor', '---\ntags: [properties-only]\n---');
+			await leaveField('.papersync-custom-folder');
+			await closeSettings();
+			await setDestination({ saveTo: 'custom', customFolder: 'TemplateTest', customFileName: 'PropertiesOnly' });
+
+			const marker = `PROPERTIES_ONLY_${isoStamp()}`;
+			const note = 'TemplateTest/PropertiesOnly.md';
+			expect(await scanAndWait(dir, marker)).toEqual([note]);
+			await browser.waitUntil(async () => (await readFile(note)).includes('properties-only'), { timeout: 10_000 });
+			expect(await readFile(note)).toContain(`Body ${marker}`);
+		} finally {
+			await openPluginSettings();
+			await typeInto('.papersync-template-editor', original);
+			await leaveField('.papersync-custom-folder');
+		}
+	});
+
 });
 
