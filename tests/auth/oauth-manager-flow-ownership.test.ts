@@ -73,7 +73,7 @@ describe('OAuthManager flow ownership', () => {
 		const { port, state, flow } = await begin(mgr);
 		await httpGet(port, `/callback?code=C&state=${state}`);
 
-		await mgr.disconnect();
+		mgr.disconnect();
 		exchange.release(tokens('old'));
 		const err: unknown = await flow.then(() => null, (e: unknown) => e);
 		expect(isAuthSuperseded(err)).toBe(true);
@@ -105,7 +105,7 @@ describe('OAuthManager flow ownership', () => {
 		mgr.restoreFromToken('refresh-1');
 		const refresh = heldResponse();
 		const pending = mgr.getValidAccessToken();
-		await mgr.disconnect();
+		mgr.disconnect();
 		refresh.release({ access_token: 'late' });
 		await expect(pending).rejects.toMatchObject({ type: 'token_revoked' });
 		mockedRequestUrl.mockReset();

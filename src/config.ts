@@ -2,7 +2,7 @@ export const GOOGLE_CLIENT_ID =
 	'401509475922-fev7sp7c5t4og4di9htk3av4kri08clv.apps.googleusercontent.com';
 export const GOOGLE_CLIENT_SECRET = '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';
 
-// The four Google endpoints the plugin talks to. Overridable via the undocumented
+// The Google endpoints the plugin talks to. Overridable via the undocumented
 // `endpointOverrides` settings seam (E2E-only — no UI ever writes it); with no
 // override every URL resolves to these production values. Overrides are honored
 // only for loopback URLs and never survive a plugin load — see
@@ -10,7 +10,6 @@ export const GOOGLE_CLIENT_SECRET = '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';
 export interface GoogleEndpoints {
 	authUrl: string;
 	tokenUrl: string;
-	revokeUrl: string;
 	driveApiBase: string;
 	driveUploadBase: string;
 }
@@ -18,7 +17,6 @@ export interface GoogleEndpoints {
 export const DEFAULT_GOOGLE_ENDPOINTS: GoogleEndpoints = {
 	authUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
 	tokenUrl: 'https://oauth2.googleapis.com/token',
-	revokeUrl: 'https://oauth2.googleapis.com/revoke',
 	driveApiBase: 'https://www.googleapis.com/drive/v3',
 	driveUploadBase: 'https://www.googleapis.com/upload/drive/v3',
 };
