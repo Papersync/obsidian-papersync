@@ -1,3 +1,4 @@
+import { Platform } from 'obsidian';
 import {
 	effectiveSaveTo,
 	firstSetupDestination,
@@ -77,6 +78,25 @@ describe('resolveNotePath', () => {
 	it('formats custom folder tokens and the moment file name', () => {
 		expect(resolveNotePath(date, custom('Journal/YYYY/MM', 'YYYY-MM-DD'), dailyOn())).toBe('Journal/2026/11/2026-11-07.md');
 		expect(resolveNotePath(date, custom('Journal', 'YYYY/MM/YYYY-MM-DD'), dailyOff)).toBe('Journal/2026/11/2026-11-07.md');
+	});
+
+	it('replaces colons after formatting custom names, while Daily notes keeps its own format', () => {
+		expect(resolveNotePath(date, custom('Journal: scans/YYYY', 'YYYY-MM-DD HH:mm'), dailyOff))
+			.toBe('Journal- scans/2026/2026-11-07 14-30.md');
+		expect(resolveNotePath(date, daily, dailyOn('Journal: scans', 'YYYY-MM-DD HH:mm')))
+			.toBe('Journal: scans/2026-11-07 14:30.md');
+	});
+
+	it.each([
+		['isMacOS', 'Questions?/What? #1.md'],
+		['isWin', 'Questions-/What- #1.md'],
+	] as const)('keeps the punctuation allowed on %s', (platform, expected) => {
+		Object.assign(Platform, { [platform]: true });
+		try {
+			expect(resolveNotePath(date, custom('Questions?', 'What? #1'), dailyOff)).toBe(expected);
+		} finally {
+			Object.assign(Platform, { [platform]: false });
+		}
 	});
 
 	it('puts / at the vault root and drops trailing slashes', () => {

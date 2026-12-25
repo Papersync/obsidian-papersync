@@ -382,7 +382,7 @@ it('a scan that names no photo and cannot be written says so, and is listed unti
 	engines.push(engine);
 	await settle(engine.forceSyncNow({ quiet: true }));
 	await wait(90_000);
-	expect(notices).toEqual(['Failed to write note to vault']);
+	expect(notices).toEqual(['Failed to write note to vault. EACCES']);
 	expect(state.snapshot.stuck).toEqual([{ fileName: 'scan.json', reason: 'vault_write_failed' }]);
 	create.mockRestore();
 	await wait(200_000);

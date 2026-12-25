@@ -152,7 +152,10 @@ export class ErrorHandler {
 
 	surface(error: SyncError, scanId?: string): void {
 		const named = scanId === undefined ? undefined : SCAN_NAMED_MESSAGES[error.type]?.(`${scanId}.json`);
-		const userMessage = error.guidance ?? named ?? USER_MESSAGES[error.type];
+		const message = error.type === 'vault_write_failed'
+			? `${USER_MESSAGES.vault_write_failed}. ${error.message}`
+			: USER_MESSAGES[error.type];
+		const userMessage = error.guidance ?? named ?? message;
 		logger.error(`${error.type}: ${error.message}`);
 
 		// Always notify. surface() runs only terminally (after retries are exhausted),

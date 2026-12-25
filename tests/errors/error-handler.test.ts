@@ -116,6 +116,16 @@ describe('ErrorHandler', () => {
 			}
 		});
 
+		it('shows why Obsidian could not write a note', () => {
+			const noticeSpy = jest.spyOn(obsidian, 'Notice').mockImplementation(() => undefined as never);
+			try {
+				handler.surface(handler.classify(new Error('File name cannot contain a colon.')));
+				expect(noticeSpy).toHaveBeenCalledWith('Failed to write note to vault. File name cannot contain a colon.', 10_000);
+			} finally {
+				noticeSpy.mockRestore();
+			}
+		});
+
 		it('keeps the canned message for a type without a scan-named one', () => {
 			const noticeSpy = jest.spyOn(obsidian, 'Notice').mockImplementation(() => undefined as never);
 			try {

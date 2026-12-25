@@ -1,4 +1,4 @@
-import { normalizePath } from 'obsidian';
+import { normalizePath, Platform } from 'obsidian';
 import { formatDateWithPattern, momentOf } from '@/utils/daily-notes';
 import type { DailyNotesConfig } from '@/utils/daily-notes';
 import type { PeriodicDailySettings } from '@/utils/periodic-notes';
@@ -71,6 +71,10 @@ export function resolveNotePath(date: Date, dest: ScanDestination, daily: DailyN
 		// "Scans.md" means the note Scans, not Scans.md.md.
 		const name = dest.customFileName.trim().replace(/\.md$/i, '') || DEFAULT_CUSTOM_FILE_NAME;
 		file = formatFileName(date, name);
+		// Preserve path separators and punctuation supported by the current platform.
+		const invalid = Platform.isWin ? /[:*?"<>|]/g : /:/g;
+		folder = folder.replace(invalid, '-');
+		file = file.replace(invalid, '-');
 	}
 	return normalizePath(folder ? `${folder}/${file}.md` : `${file}.md`);
 }
