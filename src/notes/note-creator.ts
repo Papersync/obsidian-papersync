@@ -72,7 +72,7 @@ function comparable(line: string): string {
 // Whether more than half of a scan's own lines are in the note, tasks ticked or not.
 function holdsMostOf(content: string, markdown: string): boolean {
 	const inNote = new Set(content.split('\n').map(comparable));
-	const own = keepInert(markdown).split('\n').filter((line) => line.trim() !== '').map(comparable);
+	const own = keepInert(markdown, { scanBody: true }).split('\n').filter((line) => line.trim() !== '').map(comparable);
 	return own.filter((line) => inNote.has(line)).length * 2 > own.length;
 }
 
@@ -357,7 +357,7 @@ export class NoteCreator {
 		const placesText = renderTemplate(template, { ...context, ps_markdown: textSentinel }).includes(textSentinel);
 		if (!placesText && context.ps_markdown.trim() !== '') {
 			if (lines.length > 0) {lines.push('');}
-			lines.push(keepInert(context.ps_markdown));
+			lines.push(keepInert(context.ps_markdown, { scanBody: true }));
 		}
 		return lines.join('\n');
 	}

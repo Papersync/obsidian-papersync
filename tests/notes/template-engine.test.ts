@@ -103,3 +103,51 @@ it('renders provider and model as plain text, never code, an image, an embed or 
 	expect(rendered).not.toMatch(/(?<!\\)[`!<%]/);
 	expect(renderTemplate('{{ps_model}}', { ...defaultContext, ps_model: 'google/gemini-2.5-pro' })).toBe('google/gemini-2.5-pro');
 });
+
+
+it.each(['{{ps_markdown}}', '> {{ps_markdown}}', '> [!note]+ {{ps_markdown}}', '- Scan:\n  {{ps_markdown}}'])(
+	'neutralizes an unfinished scan fence in the template %j',
+	(template) => {
+		const rendered = renderTemplate(`${template}\n\nAfter the scan`, { ...defaultContext, ps_markdown: '~~~\nCode' });
+		expect(rendered).toBe(`${template.replace('{{ps_markdown}}', '~\u200B~~\nCode')}\n\nAfter the scan`);
+	}
+);
+
+it.each([
+	['~~~', '~\u200B~~'],
+	['```', '`\u200B``'],
+	['~~~\ncode\n~~~\n```', '~~~\ncode\n~~~\n`\u200B``'],
+	['```\ncode\n~~~\nother code\n~~~', '`\u200B``\ncode\n~~~\nother code\n~~~'],
+	['````python\ncode\n```', '`\u200B```python\ncode\n```'],
+	['```\ncode\n````python', '`\u200B``\ncode\n````python'],
+	['~~~\r\ncode', '~\u200B~~\r\ncode'],
+])('breaks only the unfinished opening fence in %j', (ps_markdown, expected) => {
+	expect(renderTemplate('{{ps_markdown}}', { ...defaultContext, ps_markdown })).toBe(expected);
+});
+
+it.each([
+	'```python\nprint(1)\n   ````\t\nNext',
+	'~~~\ncode\n~~~~',
+	'* * *\n  ~~~\n  code\n~~~',
+	'- ```\n  item\n  ```\n\n~~~',
+	'> ~~~\n> item\n> ~~~\n\n~~~',
+	'> - ~~~\n>   item\n>   ~~~',
+	'1. ~~~\n   code\n   ~~~',
+])('preserves the scan when fences are closed or belong to an earlier container (%j)', (ps_markdown) => {
+	expect(renderTemplate('{{ps_markdown}}', { ...defaultContext, ps_markdown })).toBe(ps_markdown);
+});
+
+it('leaves an invalid backtick opener to the ordinary sanitizer', () => {
+	const ps_markdown = '```aa`bb\nInvalid opener';
+	expect(renderTemplate('{{ps_markdown}}', { ...defaultContext, ps_markdown })).toBe('```\u200Baa`bb\nInvalid opener');
+});
+
+it('neutralizes Templater and Dataview syntax below an unfinished fence', () => {
+	const ps_markdown = '~~~\n<%* 1 %>\n= 1';
+	expect(renderTemplate('{{ps_markdown}}', { ...defaultContext, ps_markdown }))
+		.toBe('~\u200B~~\n<\u200B%* 1 %\u200B>\n\u200B= 1');
+});
+
+it('escapes title fences as plain text', () => {
+	expect(renderTemplate('{{ps_title}}', { ...defaultContext, ps_title: '~~~' })).toBe('\\~\\~\\~');
+});

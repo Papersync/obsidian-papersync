@@ -58,7 +58,7 @@ export function renderTemplate(template: string, context: TemplateContext): stri
 			case 'ps_model':
 				return escapeMetadataValue(value);
 			case 'ps_markdown':
-				return keepInert(value);
+				return keepInert(value, { scanBody: true });
 			default:
 				return value;
 		}
