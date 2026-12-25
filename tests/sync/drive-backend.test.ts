@@ -215,7 +215,7 @@ describe('DriveBackend', () => {
 			await backend.discoverUnsynced();
 
 			const listCall = mockedRequestUrl.mock.calls[1][0];
-			expect(decodeURIComponent(listCall.url)).toContain("createdTime > '2026-02-02T00:00:00Z'");
+			expect(decodeURIComponent(listCall.url)).toContain("createdTime > '2026-02-01T23:55:00.000Z'");
 		});
 
 		it('paginates through Drive listings when nextPageToken is present', async () => {

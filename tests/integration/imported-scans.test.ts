@@ -29,8 +29,8 @@ let vault: FakeVault;
 let notices: string[];
 let opened: string[];
 
-function sync(backend: SyncBackend = new FolderBackend(dir)): { engine: SyncEngine; state: SyncState } {
-	const state = new SyncState('');
+function sync(backend: SyncBackend = new FolderBackend(dir), cursor = ''): { engine: SyncEngine; state: SyncState } {
+	const state = new SyncState(cursor);
 	const engine = new SyncEngine(backend, vault.app, config, new ErrorHandler(), state);
 	return { engine, state };
 }
@@ -147,6 +147,37 @@ describe('Google Drive', () => {
 		}) as never);
 	}
 
+	it('imports a scan that Drive lists one poll late, keeping failed work reachable', async () => {
+		const first = { id: 'first', at: '2026-01-01T12:00:02.000Z', body: scanJson('first') };
+		const late = { id: 'late', at: '2026-01-01T12:00:01.000Z', body: scanJson('late') };
+		driveHolds([first]);
+		const drive = new DriveBackend(oauth, 30);
+		const { engine, state } = sync(drive);
+		await engine.forceSyncNow();
+		expect(state.lastSyncTimestamp).toBe(first.at);
+		driveHolds([first, late]);
+		const listing = await drive.discoverUnsynced();
+		expect(listing.map((scan) => scan.id)).toContain('late');
+		expect(listing.from).toBe('2026-01-01T11:55:02.000Z');
+		jest.spyOn(drive, 'fetchScan').mockRejectedValueOnce(createSyncError('permission_denied', 'locked'));
+		await engine.forceSyncNow();
+		const saved = state.lastSyncTimestamp;
+		const from = '2026-01-01T11:55:00.999Z';
+		expect((await drive.discoverUnsynced()).from).toBe(from);
+		expect(saved).toBe('2026-01-01T12:00:00.999Z');
+		engine.stop();
+
+		const restarted = sync(new DriveBackend(oauth, 30, saved), saved);
+		driveHolds([first, late]);
+		await restarted.engine.forceSyncNow();
+		expect(requests[1]).toContain(`createdTime > '${from}'`);
+		await restarted.engine.forceSyncNow();
+		expect(textOf('late')).toBe(1);
+		expect(textOf('first')).toBe(1);
+		expect(restarted.state.lastSyncTimestamp).toBe(first.at);
+		restarted.engine.stop();
+	});
+
 	it('reconnecting with everything already in downloads nothing and announces nothing', async () => {
 		const ids = Array.from({ length: 200 }, (_, i) => `s${String(i).padStart(3, '0')}`);
 		driveHolds(ids.map((id, i) => ({ id, at: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString() })));
@@ -161,10 +192,10 @@ describe('Google Drive', () => {
 		expect(requests).toHaveLength(2);
 		expect(notices).toEqual([]);
 		expect(statuses).not.toContain('syncing');
-		// Behind us for good: the next listing starts after them.
+		// The next listing overlaps the last five minutes without downloading them.
 		expect(state.lastSyncTimestamp).toBe('2026-01-01T03:19:00.000Z');
 		await engine.forceSyncNow();
-		expect(requests[2]).toContain("createdTime > '2026-01-01T03:19:00.000Z'");
+		expect(requests[2]).toContain("createdTime > '2026-01-01T03:14:00.000Z'");
 		expect(notices).toEqual([STRINGS.NOTICE_NOTHING_NEW]);
 	});
 

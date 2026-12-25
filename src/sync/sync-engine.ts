@@ -22,6 +22,10 @@ import { PhotoWait } from '@/sync/photo-wait';
 import type { GraceOverrideSupplier } from '@/sync/photo-wait';
 
 const BATCH_SIZE = 10;
+const CONNECTION_ERRORS = new Set<SyncErrorType>(['network_timeout', 'rate_limit', 'token_expired', 'token_revoked']);
+function connectionFailed(error: SyncError): boolean {
+	return CONNECTION_ERRORS.has(error.type) || (error.type === 'drive_error' && error.retriable);
+}
 // Failures that clear once the file or the network comes through: they count as
 // "waiting for download".
 const NETWORK_WAIT_ERRORS = new Set<SyncErrorType>(['icloud_offloaded', 'network_timeout']);
@@ -82,6 +86,8 @@ export class SyncEngine {
 	private sessionCursor: string;
 	// Background Drive polls that failed in a row.
 	private pollFailures = 0;
+	// Downloads and listings share the same outage until a pass succeeds.
+	private readonly connectionNotices = new Set<'retry' | 'reconnect'>();
 	// Scans this session imported or found already synced. Drive re-lists them on
 	// every poll while an older scan holds the cursor back (it waits for its photo), so
 	// they must not count toward the "syncing N" notice. In memory only: it never
@@ -298,7 +304,7 @@ export class SyncEngine {
 			// user sees.
 			const syncError = this.errorHandler.classify(err);
 			logger.error(`Force sync failed: ${syncError.message}`);
-			this.state.recordError(stateMessageFor(syncError));
+			this.reportListingError(syncError, !quiet);
 		} finally {
 			this.scheduleNext();
 		}
@@ -357,11 +363,18 @@ export class SyncEngine {
 				new Notice(STRINGS.NOTICE_SYNCING(workCount));
 			};
 
+			let connectionFailures = 0;
+			let hadConnectionFailure = false;
 			// One busy note can hold up several scans.
 			let saidBusy = !manual && this.stuck.list.some(({ reason }) => reason === 'note_busy');
 			const isKnown = (ref: ScanReference, error: SyncError): boolean => {
 				// How many scans wait for their download is said once, at the end.
 				if (error.type === 'icloud_offloaded') {return true;}
+				if (connectionFailed(error)) {
+					this.reportConnection(error, manual && !hadConnectionFailure);
+					hadConnectionFailure = true;
+					return true;
+				}
 				if (error.type === 'note_busy') {
 					const said = saidBusy;
 					saidBusy = true;
@@ -390,7 +403,7 @@ export class SyncEngine {
 				const chunk = unsyncedRefs.slice(i, i + BATCH_SIZE);
 
 				for (const ref of chunk) {
-					if (!this.active || this.isPaused) {
+					if (!this.active || this.isPaused || this.sourceUnavailable) {
 						logger.info('Sync stopped or paused mid-batch; leaving the rest for later');
 						earliestFailureTime = earlier(earliestFailureTime, ref.createdTime);
 						break batches;
@@ -409,6 +422,8 @@ export class SyncEngine {
 					}
 					let failure: SyncError | null = null;
 					const result = await this.errorHandler.handleWithRetry(ref.id, async () => {
+						// The connection can disappear during a retry delay.
+						if (this.sourceUnavailable) {return 'paused';}
 						try {
 							const scanFile = await this.backend.fetchScan(ref);
 
@@ -419,10 +434,10 @@ export class SyncEngine {
 								logger.info(`Scan ${ref.id} already synced, skipping`);
 								return 'skipped';
 							}
-							if (!photoMissing(ref)) {announce();}
 							checkScanName(ref.id);
 
 							const image = downloadImages ? await this.fetchPhoto(ref) : null;
+							if (!photoMissing(ref)) {announce();}
 							// Emptied while this scan came down.
 							if (this.isPaused) {return 'paused';}
 							if (
@@ -454,8 +469,11 @@ export class SyncEngine {
 								this.pendingNetwork.delete(ref.id);
 								return 'skipped';
 							}
-							announce();
-							throw err;
+							// An offline event already stopped polling. Do not start a retry.
+							if (this.state.status === 'offline') {return 'paused';}
+							const error = this.errorHandler.classify(err);
+							if (!connectionFailed(error)) {announce();}
+							throw error;
 						}
 					}, (error) => {
 						failure = error;
@@ -501,6 +519,12 @@ export class SyncEngine {
 							processedTimes.push(ref.createdTime);
 						}
 					}
+					// A bad file or unwritable note must never block later scans.
+					connectionFailures = gaveUp && connectionFailed(gaveUp) ? connectionFailures + 1 : 0;
+					if (gaveUp && (gaveUp.type === 'token_revoked' || connectionFailures >= POLL_FAILURES_SHOWN)) {
+						this.state.recordError(stateMessageFor(gaveUp), true);
+						this.sourceUnavailable = true;
+					}
 					// The source went away while this item was in flight: the rest cannot
 					// be fetched, and a progress update would overwrite the error the
 					// backend just reported. What finished still counts (cursor below).
@@ -513,6 +537,10 @@ export class SyncEngine {
 				}
 
 				if (i + BATCH_SIZE < unsyncedRefs.length) {
+					// A later scan may already be in a note, or share the next upload time.
+					// Never save through a scan we have not tried yet.
+					const next = unsyncedRefs[i + BATCH_SIZE]!;
+					if (next.createdTime) {this.saveProgress(processedTimes, earlier(earliestFailureTime, next.createdTime));}
 					await new Promise((resolve) => window.setTimeout(resolve, 0));
 				}
 			}
@@ -526,12 +554,13 @@ export class SyncEngine {
 				showScansAdded(this.app, addedTo);
 			}
 
+			if (!hadConnectionFailure && !this.sourceUnavailable) {this.connectionNotices.clear();}
 			if (this.sourceUnavailable) {
 				logger.info('Batch finished after the sync source went away; keeping its error');
 			} else if (this.pendingNetwork.size > 0) {
 				this.state.recordSyncCompleted(this.pendingNetwork.size + this.photoWait.count);
 				// Retries run by themselves for as long as it takes: only news is said.
-				if (manual || this.pendingNetwork.size > this.saidWaiting) {
+				if (!hadConnectionFailure && (manual || this.pendingNetwork.size > this.saidWaiting)) {
 					new Notice(STRINGS.NOTICE_WAITING_FOR_DOWNLOAD(this.pendingNetwork.size));
 				}
 			} else {
@@ -586,20 +615,30 @@ export class SyncEngine {
 	// one that is still to be retried (`ceiling`). What is saved stays behind every stuck
 	// scan too: after a restart, or an update of the plugin, it is listed and tried again.
 	private saveProgress(dealtWith: string[], ceiling: string | null): void {
-		const newest = (times: string[]): string => times.reduce((a, b) => (a > b ? a : b), '');
-		const limit = earlier(ceiling, this.stuck.earliestPending);
-		const done = limit === null ? dealtWith : dealtWith.filter((time) => time < limit);
-		const reached = newest(done);
+		const progress = (current: string, before: string | null): string => {
+			const done = before === null ? dealtWith : dealtWith.filter((time) => time < before);
+			const reached = done.reduce((a, b) => (a > b ? a : b), '');
+			// A late upload may be the oldest item in this listing. Rewind
+			// just past it without replaying the entire history on every poll.
+			if (!reached && before !== null && current >= before) {
+				return new Date(Date.parse(before) - 1).toISOString();
+			}
+			return reached;
+		};
+		const reached = progress(this.sessionCursor, earlier(ceiling, this.stuck.earliestPending));
 		if (reached !== '') {
 			this.sessionCursor = reached;
 			this.backend.updateLastSyncTimestamp?.(reached);
 		}
 		const { earliest } = this.stuck;
-		this.state.advanceTimestamp(earliest === null ? this.sessionCursor : newest(done.filter((time) => time < earliest)));
+		const limit = earlier(ceiling, earliest);
+		const saved = earliest === null ? this.sessionCursor : progress(this.state.lastSyncTimestamp, limit);
+		this.state.advanceTimestamp(saved, limit);
 	}
 
 	// A complete listing without a scan in it.
 	private async nothingListed(listing: ScanListing): Promise<void> {
+		this.connectionNotices.clear();
 		this.forgetUnlisted(listing, []);
 		this.saveProgress([], null);
 		this.state.setOpen(this.stuck.list, [], 0);
@@ -733,8 +772,28 @@ export class SyncEngine {
 		const error = this.errorHandler.classify(err);
 		this.pollFailures++;
 		if (!error.retriable || this.pollFailures >= POLL_FAILURES_SHOWN) {
-			this.state.recordError(stateMessageFor(error));
+			this.reportListingError(error, false);
 		}
+	}
+
+	// After a failed download the next poll may fail even before listing
+	// the scans, for example when Google has revoked the sign-in.
+	private reportListingError(error: SyncError, manual: boolean): void {
+		if (!connectionFailed(error)) {
+			this.state.recordError(stateMessageFor(error));
+			return;
+		}
+		this.reportConnection(error, manual);
+		this.state.recordError(stateMessageFor(error), true);
+	}
+
+	private reportConnection(error: SyncError, manual: boolean): void {
+		const kind = error.type === 'token_revoked' ? 'reconnect' : 'retry';
+		if (!manual && this.connectionNotices.has(kind)) {return;}
+		// Drive refreshes an expired access token without a new sign-in.
+		if (error.type === 'token_expired') {error.guidance = STRINGS.NOTICE_DRIVE_ERROR;}
+		this.errorHandler.surface(error);
+		this.connectionNotices.add(kind);
 	}
 
 	// A background poll listed nothing to sync: the listing is complete, so nothing
@@ -803,6 +862,7 @@ export class SyncEngine {
 	private handleOffline = (): void => {
 		this.photoWait.pause();
 		logger.info('Network lost — pausing sync');
+		this.sourceUnavailable = true;
 		this.state.setStatus('offline');
 		this.backend.stop();
 	};

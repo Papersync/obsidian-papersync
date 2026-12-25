@@ -317,8 +317,10 @@ export class DriveBackend implements SyncBackend {
 		logger.info(`Found scans folder on Drive: ${folderId}`);
 
 		let query = `'${folderId}' in parents and trashed = false`;
-		// The cursor can move while Drive answers.
-		const from = this.lastSyncTimestamp;
+		// Drive can list an earlier upload only on the next poll. Overlap the
+		// previous listing, including in the boundary used to prune missing scans.
+		const cursor = Date.parse(this.lastSyncTimestamp);
+		const from = Number.isFinite(cursor) ? new Date(cursor - 5 * 60_000).toISOString() : '';
 		if (from) {
 			query += ` and createdTime > '${escapeQueryValue(from)}'`;
 			logger.info(`Filtering for files created after ${from}`);
