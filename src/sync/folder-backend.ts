@@ -11,7 +11,7 @@ import { isSyncError } from '@/errors/error-handler';
 import { isICloudPath, triggerICloudDownload, isDataless } from '@/sync/icloud-offload';
 import { logger } from '@/utils/logger';
 import { errorMessage } from '@/utils/error-message';
-import { isExistingDirectory } from '@/utils/fs';
+import { ask, isExistingDirectory } from '@/utils/fs';
 
 const DEBOUNCE_MS = 500;
 // A photo that changed more recently than this may still be growing.
@@ -96,7 +96,7 @@ function parseScanJson(content: string, filePath: string): unknown {
 // keeps them), and `scan.jpg -> ~/.ssh/id_ed25519` would copy that file into the
 // vault. Only regular files are read.
 async function readCapped(filePath: string, maxBytes: number): Promise<Buffer<ArrayBuffer>> {
-	const stat = await fs.promises.lstat(filePath).catch(() => null);
+	const stat = await ask.lstat(filePath).catch(() => null);
 	if (stat?.isSymbolicLink()) {
 		throw linkError(filePath);
 	}
@@ -314,7 +314,7 @@ export class FolderBackend implements SyncBackend {
 
 	private async listFolder(): Promise<string[]> {
 		try {
-			return await fs.promises.readdir(this.folderPath);
+			return await ask.readdir(this.folderPath);
 		} catch (err) {
 			if (isENOENT(err)) {
 				// Whoever asked (Sync now, or a background pass) reports the error. The
@@ -357,7 +357,7 @@ export class FolderBackend implements SyncBackend {
 				// until fetchScan triggers the download, so discover it anyway.
 				let imageFileName = '';
 				let offloaded = false;
-				const stat = presentSet.has(jsonFile) ? await fs.promises.lstat(jsonPath) : null;
+				const stat = presentSet.has(jsonFile) ? await ask.lstat(jsonPath) : null;
 				if (stat?.isSymbolicLink()) {
 					logger.warn(`${jsonFile} is a link; links are not followed`);
 					continue;
@@ -452,7 +452,7 @@ export class FolderBackend implements SyncBackend {
 	// "can't tell", and the caller rethrows the original error.
 	private async isNotYetDownloaded(filePath: string): Promise<boolean> {
 		try {
-			const stat = await fs.promises.stat(filePath);
+			const stat = await ask.stat(filePath);
 			return stat.isFile() && isDataless(stat);
 		} catch {
 			return false;
@@ -468,7 +468,7 @@ export class FolderBackend implements SyncBackend {
 		// AND its logical size, so the old `size === 0` test never fired.
 		if (isICloudPath(ref.jsonPath)) {
 			try {
-				const stat = await fs.promises.stat(ref.jsonPath);
+				const stat = await ask.stat(ref.jsonPath);
 				if (isDataless(stat)) {
 					const downloaded = await triggerICloudDownload(ref.jsonPath);
 					if (!downloaded) {
@@ -499,7 +499,7 @@ export class FolderBackend implements SyncBackend {
 			return null;
 		}
 		try {
-			const stat = (): Promise<fs.Stats | null> => fs.promises.lstat(ref.imagePath).catch(() => null);
+			const stat = (): Promise<fs.Stats | null> => ask.lstat(ref.imagePath).catch(() => null);
 			const before = await stat();
 			if (before && Math.abs(Date.now() - before.mtimeMs) < PHOTO_QUIET_MS) {
 				await new Promise((resolve) => window.setTimeout(resolve, PHOTO_QUIET_MS));

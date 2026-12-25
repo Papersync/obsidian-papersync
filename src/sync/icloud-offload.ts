@@ -1,5 +1,6 @@
 import { Platform } from 'obsidian';
 import { promises as fsp, constants as fsConstants } from 'fs';
+import { ask } from '@/utils/fs';
 import { logger } from '@/utils/logger';
 
 const ICLOUD_CONTAINER_PREFIX_MACOS = '/Library/Mobile Documents/';
@@ -60,7 +61,7 @@ export async function triggerICloudDownload(filePath: string, timeoutMs = 30000)
 	// blocks), or timeout. The caller reads it in full once it is down.
 	while (Date.now() - start < timeoutMs) {
 		try {
-			const stat = await fsp.stat(filePath);
+			const stat = await ask.stat(filePath);
 			if (stat.size > 0 && !isDataless(stat)) {return true;}
 		} catch {
 			// File not yet materialized
