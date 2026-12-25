@@ -103,6 +103,33 @@ describe('Save scans to', function () {
 			expect(body.indexOf('***')).toBeLessThan(body.indexOf(marker));
 		});
 
+		it('uses the default new note folder when Daily notes leaves its folder empty', async function () {
+			const notePath = `NewNotesInbox/${today()}.md`;
+			await writeVaultFile(notePath, 'My daily note.\n');
+			await writeVaultFile(`${today()}.md`, 'A separate note.\n');
+			await setDailyNotes(true, '', 'YYYY-MM-DD');
+
+			const setDefaultLocation = async (location: string, folder: string) => browser.execute((where, name) => {
+				const { vault } = (window as unknown as { app: { vault: {
+					getConfig: (key: string) => string;
+					setConfig: (key: string, value: string) => void;
+				} } }).app;
+				const previous = [vault.getConfig('newFileLocation'), vault.getConfig('newFileFolderPath')] as const;
+				vault.setConfig('newFileLocation', where);
+				vault.setConfig('newFileFolderPath', name);
+				return previous;
+			}, location, folder);
+
+			const previous = await setDefaultLocation('folder', 'NewNotesInbox');
+			try {
+				expect(await scanAndWait(dir, `DAILY_INBOX_${Date.now()}`)).toEqual([notePath]);
+				expect(await readFile(notePath)).toContain('My daily note.');
+				expect(await readFile(`${today()}.md`)).toBe('A separate note.\n');
+			} finally {
+				await setDefaultLocation(...previous);
+			}
+		});
+
 		it('names the note with a named-month format', async function () {
 			await setDailyNotes(true, 'DailyNamed', 'MMMM D, YYYY');
 			const marker = `NAMED_${Date.now()}`;

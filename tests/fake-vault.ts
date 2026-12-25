@@ -122,6 +122,7 @@ export class FakeVault {
 					[link, `${link}.md`].some((l) => f.path === l || f.path.endsWith(`/${l}`))) ?? null,
 			},
 			fileManager: {
+				getNewFileParent: () => vault.getRoot(),
 				trashFile: (file: TFile) => { this.remove(file.path); return Promise.resolve(); },
 				// As Obsidian 1.16.2 does it: dates are those of now, and a taken name gets a number.
 				createNewNote: this.newNoteTemplate === null ? undefined : ({ parent, name }: { parent: { path: string }; name: string }) => {

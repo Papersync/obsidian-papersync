@@ -150,26 +150,30 @@ describe('getDailyNotesConfig', () => {
 		expect(config).toEqual({ enabled: false, folder: '', format: 'YYYY-MM-DD', template: '' });
 	});
 
-	it('reports Obsidian\'s own defaults (vault root) when enabled without options', () => {
+	it('uses the default new note folder when enabled without options', () => {
 		const mockApp = {
 			internalPlugins: {
 				getPluginById: () => ({ enabled: true }), // no instance
 			},
+			fileManager: { getNewFileParent: () => ({ path: 'Inbox' }) },
 		};
 		const config = getDailyNotesConfig(mockApp as any);
-		expect(config).toEqual({ enabled: true, folder: '', format: 'YYYY-MM-DD', template: '' });
+		expect(config).toEqual({ enabled: true, folder: 'Inbox', format: 'YYYY-MM-DD', template: '' });
 	});
 
-	it('falls back to default folder when options.folder is not a string', () => {
+	it.each([['', 'Inbox'], [42, 'Inbox'], ['/', '']])('resolves the Daily notes folder %j to %j', (folder, expected) => {
+		const getNewFileParent = jest.fn(() => ({ path: 'Inbox' }));
 		const mockApp = {
 			internalPlugins: {
-				getPluginById: () => ({
-					enabled: true,
-					instance: { options: { folder: 42, format: 'YYYY-MM-DD' } },
-				}),
+				getPluginById: () => ({ enabled: true, instance: { options: { folder } } }),
 			},
+			fileManager: { getNewFileParent },
 		};
-		const config = getDailyNotesConfig(mockApp as any);
-		expect(config.folder).toBe('');
+		expect(getDailyNotesConfig(mockApp as any)).toEqual({ enabled: true, folder: expected, format: 'YYYY-MM-DD', template: '' });
+		if (folder === '/') {
+			expect(getNewFileParent).not.toHaveBeenCalled();
+		} else {
+			expect(getNewFileParent).toHaveBeenCalledWith('');
+		}
 	});
 });
