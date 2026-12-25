@@ -301,6 +301,18 @@ describe('Save scans to', function () {
 			expect(await scanAndWait(dir, `PREV_CUSTOM_${Date.now()}`)).toEqual([shown]);
 		});
 
+		it('previews the same valid custom path where the scan lands', async function () {
+			const expected = `Review-Inbox/${today('YYYY-MM-DD')} at 08-30.md`;
+			await writeVaultFile(expected, 'Existing note.\n');
+			await setDestination({ saveTo: 'custom', customFolder: 'Review:Inbox', customFileName: 'YYYY-MM-DD [at 08:30]' });
+			await openPluginSettings();
+			await waitForDestinationUI((u) => u.preview === `Today: ${expected}`, 'the valid destination preview');
+			await closeSettings();
+
+			expect(await scanAndWait(dir, `VALID_NAME_${Date.now()}`)).toEqual([expected]);
+			expect(await readFile(expected)).toContain('Existing note.');
+		});
+
 		it('switches between the two modes from the dropdown', async function () {
 			await setDestination({ saveTo: 'custom', customFolder: 'Inbox', customFileName: 'Scans' });
 			await openPluginSettings();

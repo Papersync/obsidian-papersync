@@ -108,3 +108,17 @@ describe('vault path casing', () => {
 		expect(storage.text.get(result.note.path)).toContain('![[Notes/New/photos/papersync-page.jpg]]');
 	});
 });
+
+it('embeds a photo beside a note whose folder contains #', async () => {
+	const { app, storage } = strictVault();
+	storage.attachmentSetting = './';
+	const creator = new NoteCreator(app, app.vault, { ...config, customFolder: 'C# notes' });
+	const saved = await creator.createOrAppend(scan('New photo'), photo, 'page');
+	expect(saved.photo).toBe('C# notes/papersync-page.jpg');
+	expect([...storage.binary.keys()]).toEqual([saved.photo]);
+	expect(storage.text.get('C# notes/Inbox.md')).toContain('![[papersync-page.jpg]]');
+
+	const reused = await creator.createOrAppend(scan('A scan with a saved photo'), saved.photo!, 'another');
+	expect(reused.photo).toBe(saved.photo);
+	expect(storage.text.get(reused.note.path)?.match(/!\[\[papersync-page\.jpg]]/g)).toHaveLength(2);
+});

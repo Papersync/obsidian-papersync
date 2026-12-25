@@ -338,7 +338,8 @@ export class NoteCreator {
 			// scan with a 1 MB title would become a 1 MB heading.
 			ps_title: clampLength(scanTitle(scanFile, time12), MAX_TITLE_CHARS),
 			ps_summary: clampLength(scanFile.summary ?? '', MAX_SUMMARY_CHARS),
-			ps_image_file: imagePath,
+			// Obsidian reads # in a wikilink as the start of a subpath.
+			ps_image_file: imagePath.includes('#') ? imagePath.slice(imagePath.lastIndexOf('/') + 1) : imagePath,
 			ps_markdown: scanFile.markdown,
 			// '***' (not '---') as the divider: it renders as the same horizontal rule but
 			// is never parsed as a setext heading underline or YAML frontmatter fence, so it
