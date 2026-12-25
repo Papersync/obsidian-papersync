@@ -332,6 +332,11 @@ export class OAuthManager {
 		};
 	}
 
+	// A late 401 for an earlier request must not discard a newer token.
+	rejectAccessToken(authorization: string): void {
+		if (authorization === `Bearer ${this.accessToken}`) {this.accessToken = null;}
+	}
+
 	async getValidAccessToken(): Promise<string> {
 		if (this.accessToken && Date.now() < this.expiresAt - 60_000) {
 			return this.accessToken;
