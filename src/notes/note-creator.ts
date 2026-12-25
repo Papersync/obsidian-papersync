@@ -14,7 +14,7 @@ import { dailyNoteStart, hasBody, readTemplate } from '@/notes/daily-template';
 import { BusyNotes } from '@/notes/busy-notes';
 import { renderWithoutPhoto } from '@/notes/without-photo';
 import { SCANS_PROPERTY, addMissingProperties, addScan, listedIds, listsScan, noteProperties } from '@/notes/scan-records';
-import { ensureFolderExists } from '@/utils/vault';
+import { ensureFolderExists, findVaultEntry } from '@/utils/vault';
 import { isSyncError } from '@/errors/error-handler';
 import { errorMessage } from '@/utils/error-message';
 import { logger } from '@/utils/logger';
@@ -143,9 +143,11 @@ export class NoteCreator {
 		const dailyConfig = getDailyNotesConfig(this.app);
 
 		// The daily note (folder and format read live) or the custom folder and file.
-		const notePath = resolveNotePath(createdDate, config, dailyConfig);
+		let notePath = resolveNotePath(createdDate, config, dailyConfig);
 
-		const found = this.vault.getAbstractFileByPath(notePath) ?? this.busyNotes.movedFrom(notePath);
+		const matching = await findVaultEntry(this.vault, notePath);
+		notePath = matching?.path ?? notePath;
+		const found = matching ?? this.busyNotes.movedFrom(notePath);
 		// Only a file (not a folder) at this path counts as an append target.
 		let target = found instanceof TFile ? found : null;
 		if (target) {
@@ -172,9 +174,10 @@ export class NoteCreator {
 
 		// Ensure the FULL parent path: the file name itself can contain '/' (e.g. a
 		// `YYYY/MM/DD` daily format), and vault.create does not create missing parents.
-		const parentFolder = notePath.includes('/') ? notePath.slice(0, notePath.lastIndexOf('/')) : '';
-		if (parentFolder) {
-			await ensureFolderExists(this.vault, parentFolder);
+		const split = notePath.lastIndexOf('/');
+		if (split !== -1) {
+			const parent = await ensureFolderExists(this.vault, notePath.slice(0, split));
+			notePath = `${parent}/${notePath.slice(split + 1)}`;
 		}
 		if (found === null) {
 			// A note that has to be created starts from the user's own template, and is a note
@@ -396,7 +399,7 @@ export class NoteCreator {
 		return folder === '' ? '' : normalizePath(folder);
 	}
 
-	// Where scan images are saved. A user override is used verbatim; otherwise mirror
+	// Where scan images are saved. Normalize a user override; otherwise mirror
 	// Obsidian's own attachment location (via the public FileManager API — sanitized and
 	// cross-platform). We reuse our own stable filename below, so take only the directory;
 	// '' means the vault root.
@@ -409,7 +412,7 @@ export class NoteCreator {
 		// become 'Attachments//papersync-<id>.jpg' and a broken embed.
 		const override = folderPattern(setting);
 		if (override) {
-			return override;
+			return normalizePath(override);
 		}
 		const beside = this.vault.getAbstractFileByPath(notePath) === null ? this.folderBeside(notePath) : null;
 		if (beside !== null) {

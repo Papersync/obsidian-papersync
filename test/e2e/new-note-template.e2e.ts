@@ -77,13 +77,23 @@ describe('The default template for new notes', function () {
 		await setDailyNotes(false, '', 'YYYY-MM-DD');
 	});
 
-	it('makes no second note for a name that is taken in another case', async function () {
+	it('uses the existing spelling on case-insensitive Mac volumes', async function () {
 		await setTemplate('Templates/New.md');
 		await writeVaultFile('NewCase/Inbox.md', 'Mine\n');
+		const insensitive = process.platform === 'darwin' && fs.existsSync(path.join(await vaultBasePath(), 'newcase/inbox.md'));
 		await setDestination({ saveTo: 'custom', customFolder: 'NewCase', customFileName: 'inbox' });
-		expect(await scanAndWait(dir, `NEW_CASE_${Date.now()}`)).toEqual(['NewCase/inbox.md']);
-		expect((await notesIn('NewCase')).sort()).toEqual(['NewCase/Inbox.md', 'NewCase/inbox.md']);
-		expect(await readFile('NewCase/Inbox.md')).toBe('Mine\n');
+		const marker = `NEW_CASE_${Date.now()}`;
+		expect(await scanAndWait(dir, marker)).toEqual([insensitive ? 'NewCase/Inbox.md' : 'NewCase/inbox.md']);
+		expect((await notesIn('NewCase')).sort()).toEqual(insensitive ? ['NewCase/Inbox.md'] : ['NewCase/Inbox.md', 'NewCase/inbox.md']);
+		const original = await readFile('NewCase/Inbox.md');
+		if (insensitive) {
+			expect(original).toContain('Mine\n');
+			expect(original).toContain(marker);
+			await setDestination({ customFolder: 'newcase/nested' });
+			expect(await scanAndWait(dir, `NEW_FOLDER_CASE_${Date.now()}`)).toEqual(['NewCase/nested/inbox.md']);
+		} else {
+			expect(original).toBe('Mine\n');
+		}
 	});
 
 	it('stops no scan when it is gone, and changes nothing when there is none', async function () {

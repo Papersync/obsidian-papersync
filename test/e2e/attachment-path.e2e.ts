@@ -1,10 +1,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { fileExists } from './destination-helpers';
 import { configureFolderBackend, vaultBasePath, writeScan, syncNow, readNotes, isoStamp } from './helpers';
 
-// Regression lock for the attachment-path normalization fix: an override
-// attachments folder with a trailing slash must not produce a double slash in the
-// saved image path or the note embed.
 describe('Attachment path normalization', function () {
 	const SCANS = 'PaperSync-attach-scans';
 	let dir: string;
@@ -12,38 +10,41 @@ describe('Attachment path normalization', function () {
 	before(async function () {
 		dir = path.join(await vaultBasePath(), SCANS);
 		fs.mkdirSync(dir, { recursive: true });
-		// Trailing slash on purpose.
-		await configureFolderBackend({ folderPath: dir, targetFolder: 'AttachTest', attachmentsFolder: 'AttachSlash/' });
 	});
 
 	after(function () {
 		try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
 	});
 
-	it('saves the image and embeds it with a single slash despite a trailing-slash folder', async function () {
-		const stamp = isoStamp();
-		const id = `slash-${stamp}`;
-		const marker = `SLASH_${stamp}`;
-		writeScan(dir, id, {
-			version: 1,
-			createdAt: new Date().toISOString(),
-			markdown: `# ${marker}\n\nAttachment path parity test.`,
-			confidence: 92,
-			provider: 'gemini',
-			model: 'gemini-2.5-flash',
-			imageFileName: `${id}.jpg`,
+	for (const [setting, folder] of [
+		['AttachSlash/', 'AttachSlash'],
+		['/AttachLeading', 'AttachLeading'],
+		['Media//DoubleSlash', 'Media/DoubleSlash'],
+		['Media\\Backslash', 'Media/Backslash'],
+	] as const) {
+		it(`saves and embeds two photos with the attachment folder ${JSON.stringify(setting)}`, async function () {
+			await configureFolderBackend({ folderPath: dir, targetFolder: 'AttachTest', attachmentsFolder: setting });
+			const stamp = isoStamp();
+			const ids = [`first-${stamp}`, `second-${stamp}`];
+			for (const id of ids) {
+				writeScan(dir, id, {
+					version: 1,
+					createdAt: new Date().toISOString(),
+					markdown: `Page ${id}`,
+					confidence: 92,
+					provider: 'test',
+					model: 'test',
+					imageFileName: `${id}.jpg`,
+				});
+				await syncNow();
+			}
+
+			const notes = await readNotes('AttachTest');
+			for (const id of ids) {
+				const image = `${folder}/papersync-${id}.jpg`;
+				expect(await fileExists(image)).toBe(true);
+				expect(notes).toContain(`![[${image}]]`);
+			}
 		});
-
-		await syncNow();
-
-		const imageOk = await browser.execute((imgId: string) => {
-			const app = (window as unknown as { app: { vault: { getAbstractFileByPath: (p: string) => unknown } } }).app;
-			return app.vault.getAbstractFileByPath(`AttachSlash/papersync-${imgId}.jpg`) !== null;
-		}, id);
-		expect(imageOk).toBe(true);
-
-		const notes = await readNotes('AttachTest');
-		expect(notes).toContain(marker);
-		expect(notes).not.toContain('AttachSlash//');
-	});
+	}
 });

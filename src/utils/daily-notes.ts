@@ -3,7 +3,7 @@ import type { App } from 'obsidian';
 import { logger } from '@/utils/logger';
 
 export interface DailyNotesConfig {
-	// Whether the core Daily Notes plugin is on. When it is, folder '' is the vault root.
+	// Whether the core Daily Notes plugin is on. An empty resolved folder is the vault root.
 	enabled: boolean;
 	folder: string;
 	format: string;
@@ -39,14 +39,14 @@ export function getDailyNotesConfig(app: App): DailyNotesConfig {
 			return DEFAULT_CONFIG;
 		}
 
-		// Enabled without saved options means Obsidian's own defaults: vault root, YYYY-MM-DD.
 		const options = dailyNotes.instance?.options;
-		if (!options) {return { ...DEFAULT_CONFIG, enabled: true };}
-
-		const folder = (typeof options.folder === 'string' ? options.folder : DEFAULT_CONFIG.folder).replace(/\/+$/, '');
-		const format = typeof options.format === 'string' && options.format ? options.format : DEFAULT_CONFIG.format;
-
-		const template = typeof options.template === 'string' ? options.template : DEFAULT_CONFIG.template;
+		// With no folder selected, Daily Notes follows Obsidian's new-note location.
+		const configuredFolder = options?.folder;
+		const folder = (typeof configuredFolder === 'string' && configuredFolder
+			? configuredFolder
+			: app.fileManager.getNewFileParent('').path).replace(/\/+$/, '');
+		const format = typeof options?.format === 'string' && options.format ? options.format : DEFAULT_CONFIG.format;
+		const template = typeof options?.template === 'string' ? options.template : DEFAULT_CONFIG.template;
 
 		logger.info(`Daily notes config — folder: "${folder}", format: "${format}"`);
 		return { enabled: true, folder, format, template };

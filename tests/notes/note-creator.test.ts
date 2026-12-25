@@ -84,6 +84,7 @@ const makeScanFile = (overrides?: Partial<ScanFile>): ScanFile => {
 // Build a creator whose app reports a specific Core Daily Notes format/folder.
 const creatorWithDailyFormat = (format: string, folder = '', config = defaultConfig): NoteCreator => {
 	const app = {
+		fileManager: { getNewFileParent: () => ({ path: '/' }) },
 		internalPlugins: {
 			getPluginById: (id: string) =>
 				id === 'daily-notes' ? { enabled: true, instance: { options: { format, folder } } } : null,
