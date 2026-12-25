@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'crypto';
 import { FakeGoogle } from './fake-google';
 import { MINIMAL_JPEG, openPluginSettings, waitForPlugin, syncNow, triggerSyncNow, readNotes, isoStamp, switchToMainWindow, focusSettingsUI, closeSettings, clickButtonWhenPresent, closeSettingsIfOpen } from './helpers';
-import { GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, OAUTH_TOKEN_SECRET_ID } from '../../src/config';
+import { GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, LONGEST_TIMER_MS, OAUTH_TOKEN_SECRET_ID } from '../../src/config';
 
 // Drives the REAL Google Drive lane (PKCE OAuth + Drive v3 sync client) end-to-end
 // against the in-repo fake-Google server (test/e2e/fake-google.ts), reached through
@@ -28,6 +28,14 @@ interface PluginState {
 	setupComplete: boolean;
 	refreshToken: string;
 	isAuthenticated: boolean;
+}
+
+// The Node timers that Node's own HTTP code or the plugin set in the main window, in ms.
+// Timers of Obsidian itself are not ours to judge.
+interface TimerWindow {
+	__psNodeTimers: number[];
+	__psTimerHook: { enable: () => void; disable: () => void };
+	require: (mod: 'async_hooks') => { createHook: (on: { init: (id: number, type: string, trigger: number, resource: { _idleTimeout: number }) => void }) => TimerWindow['__psTimerHook'] };
 }
 
 describe('Drive OAuth + sync against fake Google', function () {
@@ -220,8 +228,9 @@ describe('Drive OAuth + sync against fake Google', function () {
 		// MAIN window's global (where plugin code runs), so restore it there.
 		await switchToMainWindow();
 		await browser.execute(() => {
-			const w = window as unknown as { __psRealOpen?: typeof window.open };
+			const w = window as unknown as { __psRealOpen?: typeof window.open } & Partial<TimerWindow>;
 			if (w.__psRealOpen) { window.open = w.__psRealOpen; delete w.__psRealOpen; }
+			w.__psTimerHook?.disable(); // with it on, Electron 28 can crash while a window closes
 		});
 	});
 
@@ -334,6 +343,15 @@ describe('Drive OAuth + sync against fake Google', function () {
 		});
 
 		await openPluginSettings();
+		await switchToMainWindow();
+		await browser.execute(() => {
+			const w = window as unknown as TimerWindow;
+			w.__psNodeTimers = [];
+			w.__psTimerHook = w.require('async_hooks').createHook({ init: (_id, type, _trigger, resource) => {
+				if (type === 'Timeout' && /_http_|internal\/http|plugin:papersync/.test(String(new Error().stack))) { w.__psNodeTimers.push(resource._idleTimeout); }
+			} });
+			w.__psTimerHook.enable();
+		});
 		await clickConnectWithPatchedOpen();
 
 		// Auth 302 → loopback callback → PKCE-verified exchange → tokens stored.
@@ -341,6 +359,14 @@ describe('Drive OAuth + sync against fake Google', function () {
 			timeout: 15000, interval: 500,
 			timeoutMsg: 'OAuth flow never reached authenticated state',
 		});
+
+		// A Node timer of the main window that comes due while Settings close freezes Obsidian
+		// for good on Electron 28 (earliest). The sign-in sets a single one, 25 days ahead.
+		expect(await browser.execute(() => {
+			const w = window as unknown as TimerWindow;
+			w.__psTimerHook.disable();
+			return w.__psNodeTimers;
+		})).toEqual([LONGEST_TIMER_MS]);
 
 		const s = await state();
 		expect(s.backendType).toBe('drive');
