@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import type { App, Vault } from 'obsidian';
-import { configureFolderBackend, closeSettings, vaultBasePath, writeScan, syncNow, isoStamp, switchToMainWindow } from './helpers';
+import { configureFolderBackend, closeFirstRunSettings, vaultBasePath, writeScan, syncNow, isoStamp, switchToMainWindow } from './helpers';
 import { filesContaining, readFile, setDailyNotes, setDestination, today, writeVaultFile } from './destination-helpers';
 
 interface AttachmentLookup {
@@ -95,7 +95,7 @@ describe('Scan image settings', function () {
 
 	it('with Save scan images off, imports the text with no attachment and no embed', async function () {
 		await configureFolderBackend({ folderPath: dir, targetFolder: 'NoImages', attachmentsFolder: 'NoImages/attachments', downloadImages: false });
-		await closeSettings(); // the first-run Settings window of the clean vault
+		await closeFirstRunSettings(); // the first-run Settings window of the clean vault
 		const { id, marker } = newScan('noimg');
 		await syncNow();
 

@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { configureFolderBackend, closeSettings, vaultBasePath, writeScan, syncNow, isoStamp } from './helpers';
+import { configureFolderBackend, closeFirstRunSettings, vaultBasePath, writeScan, syncNow, isoStamp } from './helpers';
 import { fmt, filesContaining, readFile, setDailyNotes, setDestination } from './destination-helpers';
 
 // A backlog (scans taken over several days, imported in one sync, e.g. after the
@@ -24,7 +24,7 @@ describe('Backlog routing to each scan\'s own daily note', function () {
 		dir = path.join(await vaultBasePath(), SCANS);
 		fs.mkdirSync(dir, { recursive: true });
 		await configureFolderBackend({ folderPath: dir, targetFolder: 'BacklogCustom', attachmentsFolder: 'BacklogDaily/attachments' });
-		await closeSettings(); // the first-run Settings window of the clean vault
+		await closeFirstRunSettings(); // the first-run Settings window of the clean vault
 		await setDailyNotes(true, DAILY, 'YYYY-MM-DD');
 		await setDestination({ saveTo: 'daily' });
 	});

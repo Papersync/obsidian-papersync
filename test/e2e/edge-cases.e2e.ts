@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { openPluginSettings, closeSettings, clickButtonWhenPresent, configureFolderBackend, switchToMainWindow, vaultBasePath, waitForSyncIdle, writeScan, readNotes, isoStamp } from './helpers';
+import { openPluginSettings, closeFirstRunSettings, closeSettings, clickButtonWhenPresent, configureFolderBackend, switchToMainWindow, vaultBasePath, waitForSyncIdle, writeScan, readNotes, isoStamp } from './helpers';
 
 interface PluginView {
 	backendType: string;
@@ -37,7 +37,7 @@ describe('Edge cases and error handling', function () {
 		dir = path.join(await vaultBasePath(), SCANS);
 		fs.mkdirSync(dir, { recursive: true });
 		await configureFolderBackend({ folderPath: dir, targetFolder: 'EdgeTest', attachmentsFolder: 'EdgeTest/attachments' });
-		await closeSettings(); // the first-run Settings window of the clean vault
+		await closeFirstRunSettings(); // the first-run Settings window of the clean vault
 	});
 
 	after(function () {

@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import {
 	openPluginSettings,
+	closeFirstRunSettings,
 	closeSettings,
 	switchToMainWindow,
 	configureFolderBackend,
@@ -55,7 +56,7 @@ describe('Settings tab', function () {
 			await configureFolderBackend({ folderPath: dir, targetFolder: 'SettingsTest', attachmentsFolder: 'SettingsTest/attachments' });
 			// A clean vault opens Settings on first run; close it so every test below
 			// opens a fresh render of the connected state.
-			await closeSettings();
+			await closeFirstRunSettings();
 		});
 
 		beforeEach(async function () {

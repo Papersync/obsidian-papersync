@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { STRINGS } from '../../src/utils/strings';
-import { closeSettings, configureFolderBackend, switchToMainWindow, vaultBasePath, waitForNotes, waitForPlugin, writeScan, isoStamp } from './helpers';
+import { closeFirstRunSettings, configureFolderBackend, switchToMainWindow, vaultBasePath, waitForNotes, waitForPlugin, writeScan, isoStamp } from './helpers';
 
 async function noticeTexts(): Promise<string[]> {
 	await switchToMainWindow();
@@ -23,7 +23,7 @@ describe('Sync state management', function () {
 		await waitForPlugin();
 		// A clean vault opens Settings on first run (a window on 1.13+); close it so
 		// the ribbon and status bar are in reach.
-		await closeSettings();
+		await closeFirstRunSettings();
 		dir = path.join(await vaultBasePath(), SCANS);
 		fs.mkdirSync(dir, { recursive: true });
 	});
