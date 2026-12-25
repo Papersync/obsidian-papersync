@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { fileExists } from './destination-helpers';
-import { configureFolderBackend, vaultBasePath, writeScan, syncNow, readNotes, isoStamp } from './helpers';
+import { configureFolderBackend, vaultBasePath, writeScan, syncNow, readNotes, isoStamp, waitForNotes, triggerSyncNow } from './helpers';
 
 describe('Attachment path normalization', function () {
 	const SCANS = 'PaperSync-attach-scans';
@@ -47,4 +47,32 @@ describe('Attachment path normalization', function () {
 			}
 		});
 	}
+
+	it('resolves a photo embed when its folder contains a number sign', async function () {
+		const folder = 'C# scans';
+		const id = `hash-${isoStamp()}`;
+		await configureFolderBackend({ folderPath: dir, targetFolder: folder, attachmentsFolder: folder });
+		writeScan(dir, id, {
+			version: 1,
+			createdAt: new Date().toISOString(),
+			markdown: `Scan ${id}`,
+			confidence: 92,
+			provider: 'test',
+			model: 'test',
+			imageFileName: `${id}.jpg`,
+		});
+		await triggerSyncNow();
+		const note = await waitForNotes(folder, id, 30_000);
+		expect(note).toContain(`![[papersync-${id}.jpg]]`);
+		const resolved = await browser.execute((name: string, parent: string) => {
+			const app = (window as unknown as { app: {
+				vault: { getMarkdownFiles: () => Array<{ path: string }> };
+				metadataCache: { getFirstLinkpathDest: (link: string, source: string) => { path: string } | null };
+			} }).app;
+			const source = app.vault.getMarkdownFiles().find((file) => file.path.startsWith(`${parent}/`));
+			return source && app.metadataCache.getFirstLinkpathDest(name, source.path)?.path;
+		}, `papersync-${id}.jpg`, folder);
+		expect(resolved).toBe(`${folder}/papersync-${id}.jpg`);
+	});
+
 });
