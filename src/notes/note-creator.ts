@@ -396,7 +396,7 @@ export class NoteCreator {
 		return folder === '' ? '' : normalizePath(folder);
 	}
 
-	// Where scan images are saved. A user override is used verbatim; otherwise mirror
+	// Where scan images are saved. Normalize a user override; otherwise mirror
 	// Obsidian's own attachment location (via the public FileManager API — sanitized and
 	// cross-platform). We reuse our own stable filename below, so take only the directory;
 	// '' means the vault root.
@@ -409,7 +409,7 @@ export class NoteCreator {
 		// become 'Attachments//papersync-<id>.jpg' and a broken embed.
 		const override = folderPattern(setting);
 		if (override) {
-			return override;
+			return normalizePath(override);
 		}
 		const beside = this.vault.getAbstractFileByPath(notePath) === null ? this.folderBeside(notePath) : null;
 		if (beside !== null) {
