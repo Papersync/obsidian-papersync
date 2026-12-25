@@ -165,14 +165,24 @@ describe('FolderBackend folder monitor', () => {
 		expect(reported.map((e) => e.type)).toEqual(['folder_missing']);
 	});
 
-	it('keeps other background discovery failures in the log only', async () => {
+	it('reports a background listing blocked by a permanent access error', async () => {
 		// A FILE where the folder should be: readdir fails with ENOTDIR, not ENOENT.
 		fs.writeFileSync(dir, 'not a folder');
 		const b = make(60_000);
 		b.start();
 		await settle(700);
 		expect(passes).toEqual([]);
-		expect(reported).toEqual([]);
+		expect(reported).toMatchObject([{ type: 'folder_access', message: expect.stringContaining('ENOTDIR') }]);
+	});
+
+	it('handles a failed background listing without an error listener', async () => {
+		fs.writeFileSync(dir, 'not a folder');
+		backend = new FolderBackend(dir, 60_000);
+		const listing = jest.spyOn(backend, 'discoverUnsynced');
+		backend.start();
+		await until(() => listing.mock.calls.length > 0, 'the background listing');
+		await expect(listing.mock.results[0]!.value).rejects.toMatchObject({ type: 'folder_access' });
+		expect(watcherOf(backend)).not.toBeNull();
 	});
 
 	it('a normal (non-recovery) empty pass is not reported', async () => {

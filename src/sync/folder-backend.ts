@@ -304,10 +304,11 @@ export class FolderBackend implements SyncBackend {
 			}
 		} catch (err) {
 			logger.warn(`Folder discovery failed: ${errorMessage(err)}`);
-			// A background pass has no caller to report to, so a missing folder is
-			// handed to the engine here.
-			if (isSyncError(err) && err.type === 'folder_missing') {
+			if (!this.running || !isSyncError(err)) {return;}
+			if (err.type === 'folder_missing') {
 				this.folderGone();
+			} else if (err.type === 'folder_access' && !err.retriable) {
+				this.onUnavailable?.(err);
 			}
 		}
 	}
