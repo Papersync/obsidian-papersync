@@ -11,9 +11,9 @@ const BACKOFF_MS = [1000, 3000] as const;
 // the scan stays unsynced and the next sync picks it up.
 const MAX_RETRY_AFTER_MS = 60_000;
 
-// These were already waited for, and another attempt right away would wait as long
-// again. The next pass tries them.
-const WAITED_ALREADY = new Set<SyncErrorType>(['icloud_offloaded', 'note_busy']);
+// Immediate retries would repeat a long wait or download the same photo
+// again before the vault can save it. The next pass tries them.
+const WAITED_ALREADY = new Set<SyncErrorType>(['icloud_offloaded', 'note_busy', 'vault_write_failed']);
 
 const USER_MESSAGES: Record<SyncErrorType, string> = {
 	network_timeout: 'Network timeout, retrying shortly',
