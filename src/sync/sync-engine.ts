@@ -518,7 +518,7 @@ export class SyncEngine {
 			}
 
 			this.saveProgress(processedTimes, earliestFailureTime);
-			const late = this.photoWait.overdue;
+			const late = this.photoWait.endWindows();
 			this.state.setOpen(this.stuck.list, late, this.photoWait.count);
 			const saidLate = this.sayLate(late);
 
