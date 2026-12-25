@@ -150,8 +150,11 @@ describe('the photo is saved first', () => {
 		writeText();
 		photoArrives();
 		vault.diskFull = 3;
-		const { sync } = computer();
+		const backend = new FolderBackend(dir);
+		const downloads = jest.spyOn(backend, 'fetchImage');
+		const { sync } = computer(backend);
 		await sync();
+		expect(downloads).toHaveBeenCalledTimes(1);
 		expect(vault.files.has(NOTE)).toBe(false);
 		expect(vault.folders).not.toContain('Daily');
 		expect(synced()).toBe(false);

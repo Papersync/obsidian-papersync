@@ -35,7 +35,7 @@ export function isENOENT(err: unknown): boolean {
 
 // Opening a link fails, also one that took the file's place after it was looked at.
 // Windows has no such flag (undefined adds nothing); there the look before has to do.
-const { O_RDONLY, O_WRONLY, O_TRUNC, O_NOFOLLOW } = fs.constants;
+const { O_RDONLY, O_WRONLY, O_NOFOLLOW } = fs.constants;
 
 function linkError(filePath: string): SyncError {
 	// Treated as no file at all: a linked photo is absent, a linked JSON skipped.
@@ -523,8 +523,11 @@ export class FolderBackend implements SyncBackend {
 		const parsed = parseScanJson(content, ref.jsonPath) as Record<string, unknown>;
 		parsed.synced = true;
 		try {
-			// Never creates a file: one that is gone by now stays gone.
-			await fs.promises.writeFile(ref.jsonPath, JSON.stringify(parsed, null, 2), { flag: O_WRONLY | O_TRUNC | O_NOFOLLOW });
+			// Never truncate on open: a sync client could copy an empty file. Cover
+			// any old tail with JSON whitespace, counting bytes rather than characters.
+			const json = JSON.stringify(parsed, null, 2);
+			const padding = Math.max(0, Buffer.byteLength(content) - Buffer.byteLength(json));
+			await fs.promises.writeFile(ref.jsonPath, json + ' '.repeat(padding), { flag: O_WRONLY | O_NOFOLLOW });
 		} catch (err) {
 			if (isENOENT(err) || (err as NodeJS.ErrnoException).code === 'ELOOP') {
 				throw createSyncError('scan_missing', `${path.basename(ref.jsonPath)} is gone, or a link by now`);
