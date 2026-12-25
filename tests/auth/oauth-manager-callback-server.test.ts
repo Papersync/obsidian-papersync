@@ -10,6 +10,7 @@ import { requestUrl } from 'obsidian';
 import type { Plugin } from 'obsidian';
 
 import { OAuthManager, isAuthSuperseded } from '@/auth/oauth-manager';
+import { LONGEST_TIMER_MS } from '@/config';
 
 const mockedRequestUrl = requestUrl as jest.MockedFunction<typeof requestUrl>;
 
@@ -139,6 +140,27 @@ describe('OAuthManager.startAuthFlow — callback HTTP server', () => {
 		const res = await httpGet(port, '/favicon.ico');
 		expect(res.status).toBe(204);
 		expect(res.body).toBe('');
+
+		mgr.cleanup();
+		flowPromise.catch(() => undefined);
+	});
+
+	// A Node timer of the main window that comes due while a window is closing freezes
+	// Obsidian on Electron 28 for good (drive-oauth-sync.e2e.ts counts them in Obsidian).
+	it.each(['/callback', '/favicon.ico'])('answers %s without a Node timer that comes due', async (path) => {
+		const mgr = new OAuthManager(makePlugin(), 'client-id');
+		const { port, flowPromise } = await captureAuthUrl(mgr);
+		const { authServer } = mgr as unknown as { authServer: { connectionsCheckingInterval: number } };
+
+		const headers = await new Promise<http.IncomingHttpHeaders>((resolve, reject) => {
+			http.get({ hostname: '127.0.0.1', port, path, agent: new http.Agent({ keepAlive: true }) }, (res) => {
+				res.resume();
+				resolve(res.headers);
+			}).on('error', reject);
+		});
+		expect(headers.date).toBeUndefined();
+		expect(headers.connection).toBe('close');
+		expect(authServer.connectionsCheckingInterval).toBe(LONGEST_TIMER_MS);
 
 		mgr.cleanup();
 		flowPromise.catch(() => undefined);

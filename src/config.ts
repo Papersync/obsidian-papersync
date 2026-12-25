@@ -41,3 +41,5 @@ export const MAX_POLL_INTERVAL_S = 86_400;
 export const MAX_SCAN_JSON_BYTES = 1024 * 1024;
 export const MAX_SCAN_IMAGE_BYTES = 50 * 1024 * 1024;
 export const OAUTH_TIMEOUT_MS = 3 * 60 * 1000;
+// The longest delay a Node timer takes, about 25 days; a longer one becomes 1 ms.
+export const LONGEST_TIMER_MS = 2 ** 31 - 1;

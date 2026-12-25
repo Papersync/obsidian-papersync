@@ -8,7 +8,7 @@ import { isSyncError } from '@/errors/error-handler';
 import { STRINGS } from '@/utils/strings';
 import * as http from 'http';
 
-import { OAUTH_TIMEOUT_MS, GOOGLE_CLIENT_SECRET } from '@/config';
+import { OAUTH_TIMEOUT_MS, GOOGLE_CLIENT_SECRET, LONGEST_TIMER_MS } from '@/config';
 import { resolveGoogleEndpoint } from '@/google-endpoints';
 import type { GoogleEndpointsSupplier } from '@/google-endpoints';
 
@@ -164,7 +164,15 @@ export class OAuthManager {
 
 	private startCallbackServer(verifier: string): Promise<{ port: number; redirectUri: string }> {
 		return new Promise((resolve, reject) => {
-			const server = http.createServer((req, res) => {
+			// Obsidian with an old installer (Electron 28) freezes for good when a Node timer of
+			// the main window comes due while a window, such as Settings, is closing. A Node
+			// server sets three: for its Date header, to keep an answered connection open for 5 s,
+			// and to look for stale connections every 30 s. The first two are never set here. The
+			// third can't be left out, and closing the server does not stop it: Node only forgets
+			// what to do when it fires. So it is due later than Obsidian stays open.
+			const server = http.createServer({ connectionsCheckingInterval: LONGEST_TIMER_MS }, (req, res) => {
+				res.sendDate = false;
+				res.setHeader('Connection', 'close');
 				const reqUrl = req.url ?? '/';
 
 				if (!reqUrl.startsWith('/callback')) {

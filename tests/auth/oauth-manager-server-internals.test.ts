@@ -15,12 +15,13 @@ import { OAuthManager } from '@/auth/oauth-manager';
 const createServerMock = http.createServer as unknown as jest.Mock;
 
 interface FakeRes {
+	setHeader: jest.Mock;
 	writeHead: jest.Mock;
 	end: jest.Mock;
 }
 
 function makeRes(): FakeRes {
-	return { writeHead: jest.fn(), end: jest.fn() };
+	return { setHeader: jest.fn(), writeHead: jest.fn(), end: jest.fn() };
 }
 
 type ReqHandler = (req: { url?: string }, res: FakeRes) => void;
@@ -41,7 +42,7 @@ function installFakeServer(opts: { address?: unknown; callListen?: boolean }): {
 		address: jest.fn(() => ('address' in opts ? opts.address : { port: 45678 })),
 		close: jest.fn(),
 	};
-	createServerMock.mockImplementation((h: ReqHandler) => {
+	createServerMock.mockImplementation((_options: unknown, h: ReqHandler) => {
 		handler = h;
 		return server as unknown as http.Server;
 	});
