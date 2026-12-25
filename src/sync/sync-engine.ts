@@ -513,6 +513,10 @@ export class SyncEngine {
 				}
 
 				if (i + BATCH_SIZE < unsyncedRefs.length) {
+					// A later scan may already be in a note, or share the next upload time.
+					// Never save through a scan we have not tried yet.
+					const next = unsyncedRefs[i + BATCH_SIZE]!;
+					if (next.createdTime) {this.saveProgress(processedTimes, earlier(earliestFailureTime, next.createdTime));}
 					await new Promise((resolve) => window.setTimeout(resolve, 0));
 				}
 			}

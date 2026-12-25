@@ -155,6 +155,7 @@ export class SyncState {
 		if (timestamp > this._lastSyncTimestamp) {
 			this._lastSyncTimestamp = timestamp;
 			logger.info(`Sync cursor advanced to ${timestamp}`);
+			this.notify();
 		}
 	}
 }

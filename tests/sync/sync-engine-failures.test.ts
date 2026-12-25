@@ -2,6 +2,7 @@
 // pin the Drive cursor or toast on every poll; the "waiting for download" count
 // holds only scans that are really waiting on the network; a folder needs no
 // network; and a failing background Drive poll reaches the sync state.
+import { realTick } from '../settle';
 import * as obsidian from 'obsidian';
 import { requestUrl } from 'obsidian';
 import { SyncEngine } from '@/sync/sync-engine';
@@ -133,6 +134,30 @@ describe('SyncEngine failure handling across syncs', () => {
 			poll.succeeded([]);
 		}
 		engine.stop();
+	});
+
+	it.each([false, true])('saves a complete group of ten before yielding, with an earlier failure: %s', async (fails) => {
+		const backend = makeBackend({ polls: true });
+		const at = (i: number): string => new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString();
+		backend.refs = Array.from({ length: 12 }, (_, i) => ref(String(i), at(i)));
+		// The tenth and eleventh share an upload time. The last one is already in a note.
+		backend.refs[10]!.createdTime = at(9);
+		backend.refs[11]!.imported = true;
+		for (const scan of backend.refs) {backend.synced.add(scan.id);}
+		if (fails) {backend.failures.set('4', createSyncError('schema_mismatch', 'bad scan'));}
+		const { engine, state } = engineFor(backend);
+		let saved = '';
+		state.subscribe((snapshot) => { saved = snapshot.lastSyncTimestamp; });
+		const pass = engine.forceSyncNow();
+		// Before the first zero-delay timer lets the next group start.
+		await realTick();
+		const checkpoint = saved;
+		engine.stop();
+		await jest.advanceTimersByTimeAsync(1);
+		await pass;
+		expect(backend.fetchScan).toHaveBeenCalledTimes(10);
+		expect(checkpoint).toBe(at(fails ? 3 : 8));
+		expect(saved).toBe(checkpoint);
 	});
 
 	describe('a permanently bad scan (item 1)', () => {
