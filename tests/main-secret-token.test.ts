@@ -196,8 +196,40 @@ describe('refresh token in secret storage', () => {
 
 		await plugin.loadSettings();
 		await initAsync(plugin);
-		await plugin.oauthManager?.disconnect();
+		plugin.oauthManager?.disconnect();
 
 		expect(storage.getSecret(OAUTH_TOKEN_SECRET_ID)).toBe('');
+	});
+
+	it.each(['unavailable', 'silentNoop'] as const)('a token that could not be cleared is not used again, and is cleared at the next start that can (%s)', async (broken) => {
+		const storage = new SecretStorage();
+		storage.setSecret(OAUTH_TOKEN_SECRET_ID, 'stored-refresh-token');
+		const drive = { settingsVersion: 3, setupComplete: true, backendType: 'drive' };
+		const first = makePlugin(drive, storage);
+		await first.loadSettings();
+		await initAsync(first);
+		storage[broken] = true;
+		first.oauthManager?.disconnect();
+		expect(first.oauthManager?.isAuthenticated).toBe(false);
+
+		// The storage still refuses, also when Drive is what this computer is set up with.
+		const start = async (): Promise<TestPlugin> => {
+			const plugin = makePlugin(drive, storage);
+			plugin.app = first.app;
+			await plugin.loadSettings();
+			await initAsync(plugin);
+			return plugin;
+		};
+		expect((await start()).oauthManager?.isAuthenticated).toBe(false);
+
+		storage[broken] = false;
+		expect(storage.getSecret(OAUTH_TOKEN_SECRET_ID)).toBe('stored-refresh-token');
+		const later = await start();
+		expect(later.oauthManager?.isAuthenticated).toBe(false);
+		expect(storage.getSecret(OAUTH_TOKEN_SECRET_ID)).toBe('');
+
+		// A new sign-in is kept as always.
+		(later.oauthManager as unknown as { onTokenChange: (token: string) => void }).onTokenChange('new-refresh-token');
+		expect((await start()).oauthManager?.isAuthenticated).toBe(true);
 	});
 });

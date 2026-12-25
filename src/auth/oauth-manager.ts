@@ -72,7 +72,7 @@ export class OAuthManager {
 	// Resolved at CALL time (the manager is built at plugin load, before an E2E spec
 	// can write settings.endpointOverrides) through the shared loopback-gated resolver
 	// (non-loopback / malformed / empty overrides fall back to production defaults).
-	private endpoint(key: 'authUrl' | 'tokenUrl' | 'revokeUrl'): string {
+	private endpoint(key: 'authUrl' | 'tokenUrl'): string {
 		return resolveGoogleEndpoint(key, this.endpointsSupplier?.());
 	}
 
@@ -415,39 +415,9 @@ export class OAuthManager {
 		logger.info('Refresh token stored');
 	}
 
-	// Best-effort server-side revocation of the refresh token (RFC 7009 / Google's
-	// /revoke), so one call kills the long-lived credential at Google. Already-issued
-	// access tokens are short-lived (~1h) and self-expire; disconnect also nulls the
-	// in-memory access token locally. NEVER throws: an offline or failed revoke must
-	// not block disconnect's local teardown (which now runs first) — the refresh
-	// token is then left live at Google only until it expires, and any local residue
-	// self-heals via refreshAccessToken's invalid_grant clear on first use.
-	private async revokeToken(token: string): Promise<void> {
-		try {
-			const response = await requestUrl({
-				url: this.endpoint('revokeUrl'),
-				method: 'POST',
-				headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-				body: new URLSearchParams({ token }).toString(),
-				throw: false,
-			});
-			if (response.status >= 300) {
-				logger.warn(`OAuth token revoke returned status ${response.status}; token cleared locally, may stay live at Google until expiry`);
-				return;
-			}
-			logger.info('OAuth refresh token revoked at Google');
-		} catch (err) {
-			logger.warn(`OAuth token revoke request failed (${errorMessage(err)}); token cleared locally, may stay live at Google until expiry`);
-		}
-	}
-
-	async disconnect(): Promise<void> {
-		// Capture the token, then do the LOCAL teardown FIRST so it can never be
-		// delayed by a slow or half-open revoke socket (captive portal, blackhole).
-		// The user-visible disconnect + secret wipe complete immediately; the
-		// best-effort server-side revocation runs on its own with the captured value: the
-		// user can pick another storage before Google answers.
-		const token = this.refreshToken;
+	// Forgets the sign-in on this computer. Nothing is revoked at Google: that ends the
+	// access of every client of the project, so of the phone app and of each other computer.
+	disconnect(): void {
 		this.credentialGeneration++;
 		this.accessToken = null;
 		this.refreshToken = null;
@@ -455,9 +425,6 @@ export class OAuthManager {
 		this.supersedePendingFlow();
 		this.onTokenChange?.('');
 		logger.info('OAuth tokens cleared');
-		if (token) {
-			void this.revokeToken(token);
-		}
 	}
 
 	cleanup(): void {

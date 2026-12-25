@@ -81,22 +81,23 @@ never a network path.
 
 ### Disconnecting
 
-- **Change storage** and **Full reset** sign you out for real. Papersync clears
-  the token from your device first, then posts it to Google's revocation
-  endpoint (`oauth2.googleapis.com/revoke`), which kills the refresh token
-  server-side. Any access token already issued expires within about an hour.
-  **Reset settings** keeps your account connected.
-- **Revocation is best-effort.** If you disconnect while offline, the local
-  clear still completes, but the refresh token stays valid at Google until you
-  [remove Papersync's access](https://support.google.com/accounts/answer/3466521#remove-access)
-  in your Google Account, or Google expires it after six months without use.
-  The failure is logged, never surfaced as an error.
+- **Change storage** and **Full reset** sign out this computer. Papersync
+  forgets the token at once, in memory and in Obsidian's secret storage, and no
+  longer reads your Drive from here. **Reset settings** keeps your account
+  connected.
+- **Your other devices stay signed in.** Google can only take back the access of
+  Papersync as a whole: revoking one token would also sign out the Papersync app
+  on your phone and every other computer. So Papersync does not revoke it, and
+  Google goes on accepting the forgotten token until it has not been used for six
+  months.
+- **To end the access everywhere,** remove **Papersync** at
+  [myaccount.google.com/permissions](https://myaccount.google.com/permissions).
+  Do this when a computer is lost, or when you think someone has read the token.
+  The app and each computer then ask you to sign in again.
+- If Obsidian refuses to delete the stored token, Papersync does not use it any
+  more and deletes it at the next start.
 - **Uninstalling does not disconnect.** Use Change storage first. Otherwise the
-  token stays in Obsidian's Keychain settings and stays valid at Google; remove
-  it in both places yourself.
-- A revoked token that somehow reappears on a later load self-heals on first
-  use, when Google rejects it with `invalid_grant` and the plugin clears it
-  again.
+  token stays in Obsidian's Keychain settings; delete it there yourself.
 
 ## Scan text is treated as untrusted
 

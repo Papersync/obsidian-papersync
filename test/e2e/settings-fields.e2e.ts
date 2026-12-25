@@ -14,7 +14,7 @@ interface Plugin {
 	saveSettings: () => Promise<void>;
 	startSync: () => Promise<void>;
 	statusBarEl: HTMLElement;
-	oauthManager: { restoreFromToken: (token: string) => void };
+	oauthManager: { restoreFromToken: (token: string) => void; refreshToken: string | null };
 }
 type Page = { app: { plugins: { plugins: Record<string, Plugin>; enablePlugin: (id: string) => Promise<void>; disablePlugin: (id: string) => Promise<void> } } };
 
@@ -304,6 +304,23 @@ describe('Settings fields and buttons', function () {
 			}
 			await browser.waitUntil(async () => (await readNotes('FieldsDrive')).includes('Body WAITED'), { timeout: 20_000, interval: 300, timeoutMsg: 'the scan never came in' });
 			await barSays('Papersync: synced');
+		});
+
+		it('Full reset signs out this computer only: the phone keeps its access', async function () {
+			const phone = fake.issueRefreshToken();
+			const token = await browser.execute(() => (window as unknown as Page).app.plugins.plugins['papersync']!.oauthManager.refreshToken);
+			expect(await fake.stillWorks(token!)).toBe(true);
+			fake.clearRequests();
+			await openPluginSettings();
+			await clickButtonWhenPresent('Full reset');
+			await waitForSetting('backendType', 'none');
+			expect(await browser.execute(() => (window as unknown as Page).app.plugins.plugins['papersync']!.oauthManager.refreshToken)).toBeNull();
+
+			// Time enough for a request that should not be made. Opening Settings asks for the address.
+			await browser.pause(1000);
+			const asked = fake.requests.map((r) => r.path).filter((path) => path !== '/drive/v3/about');
+			expect({ asked, phoneWorks: await fake.stillWorks(phone), oldTokenWorks: await fake.stillWorks(token!) }).toEqual({ asked: [], phoneWorks: true, oldTokenWorks: true });
+			expect(await settingsText()).toContain('remove Papersync at myaccount.google.com/permissions');
 		});
 	});
 });

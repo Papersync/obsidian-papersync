@@ -33,6 +33,7 @@ declare const __DEV_MODE__: boolean;
 const CONNECTION_KEY = 'papersync-connection';
 const DRAFT_KEY = 'papersync-template-draft';
 const WELCOMED_KEY = 'papersync-welcomed';
+const OLD_TOKEN_KEY = 'papersync-old-token';
 
 // \\server\share or //server/share
 const NETWORK_PATH = /^[\\/]{2}/;
@@ -358,23 +359,36 @@ export default class PaperSyncPlugin extends Plugin {
 		this.oauthManager = new OAuthManager(this, GOOGLE_CLIENT_ID, () => this.settings.endpointOverrides);
 		this.oauthManager.setOnTokenChange((token) => {
 			// The refresh token lives in Obsidian's secret storage, never data.json. An empty
-			// string (disconnect / revoke) clears it — the public SecretStorage API has no
+			// string (disconnect, or refused by Google) clears it — the public SecretStorage API has no
 			// deleteSecret.
-			const ok = writeSecret(this.app, OAUTH_TOKEN_SECRET_ID, token);
+			const ok = this.storeToken(token);
 			// A non-empty token that secret storage rejected means Drive works this session
 			// but won't survive a restart. Tell the user to reconnect — never fall back to
 			// data.json. A failed CLEAR (empty token) is log-only: the in-memory copy is
-			// already gone, so there is nothing for the user to act on.
+			// already gone, and the next start clears the stored one.
 			if (!ok && token) {
 				new Notice(STRINGS.NOTICE_SECRET_STORAGE_UNAVAILABLE, 0);
 			}
 		});
 
+		if (this.hasOldToken) {this.storeToken('');}
 		if (this.store.file === 'unreadable') {
 			new Notice(STRINGS.NOTICE_SETTINGS_UNREADABLE, 0);
 		}
 		this.restoreConnection();
 		this.awaitSettingsFile(FILE_CHECKS);
+	}
+
+	// A refused write leaves the token before it in the storage, and Google still accepts that
+	// one: it is never used again, and cleared at the next start.
+	private storeToken(token: string): boolean {
+		const ok = writeSecret(this.app, OAUTH_TOKEN_SECRET_ID, token);
+		this.app.saveLocalStorage(OLD_TOKEN_KEY, ok ? null : true);
+		return ok;
+	}
+
+	private get hasOldToken(): boolean {
+		return this.app.loadLocalStorage(OLD_TOKEN_KEY) === true;
 	}
 
 	// Obsidian reports a file that changed, not one that was locked and no longer is, nor
@@ -394,7 +408,7 @@ export default class PaperSyncPlugin extends Plugin {
 	private restoreConnection(): void {
 		let signedInBefore = false;
 		if (this.settings.backendType === 'drive') {
-			const token = readSecret(this.app, OAUTH_TOKEN_SECRET_ID);
+			const token = this.hasOldToken ? null : readSecret(this.app, OAUTH_TOKEN_SECRET_ID);
 			signedInBefore = token !== null;
 			if (token) {
 				this.oauthManager?.restoreFromToken(token);
@@ -494,15 +508,6 @@ export default class PaperSyncPlugin extends Plugin {
 		this.driveBackend = null;
 	}
 
-	// Also ends a sign-in this computer still holds while its scans come from elsewhere.
-	async signOutOfDrive(): Promise<void> {
-		const { oauthManager } = this;
-		if (oauthManager?.isAuthenticated === false) {
-			oauthManager.restoreFromToken(readSecret(this.app, OAUTH_TOKEN_SECRET_ID) ?? '');
-		}
-		await oauthManager?.disconnect();
-	}
-
 	// Signs in to Google and switches sync to Drive. Settings change only once the
 	// sign-in succeeded, so a cancelled or failed one (rethrown for the caller to
 	// show) leaves the previous storage exactly as it was, still syncing. Resolves
@@ -534,7 +539,7 @@ export default class PaperSyncPlugin extends Plugin {
 
 	async disconnectGoogle(): Promise<void> {
 		this.detachSync();
-		await this.oauthManager?.disconnect();
+		this.oauthManager?.disconnect();
 		this.settings.backendType = 'none';
 		this.settings.setupComplete = false;
 		// The next account starts from its oldest scan (see connectGoogle).

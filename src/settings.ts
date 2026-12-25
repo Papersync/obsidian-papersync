@@ -514,7 +514,7 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 
 	private async disconnectGoogle(): Promise<void> {
 		await this.plugin.disconnectGoogle();
-		new Notice('Disconnected from Google Drive');
+		new Notice(STRINGS.NOTICE_DRIVE_DISCONNECTED);
 		this.refresh();
 	}
 
@@ -570,7 +570,8 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 
 	private async fullReset(): Promise<void> {
 		this.plugin.detachSync();
-		await this.plugin.signOutOfDrive();
+		// Also a sign-in this computer still holds while its scans come from elsewhere.
+		this.plugin.oauthManager?.disconnect();
 		await this.plugin.replaceSettings({ ...DEFAULT_SETTINGS }, true);
 		new Notice('Settings cleared. Reconnect your account to continue');
 		this.refresh();
@@ -1282,7 +1283,7 @@ export class PaperSyncSettingTab extends PluginSettingTab {
 			},
 			{
 				name: 'Reset settings',
-				desc: 'Reset preferences to defaults. Keeps your account connected.',
+				desc: STRINGS.SETTINGS_RESET_DESC,
 				aliases: ['reset', 'clear', 'defaults'],
 				render: (setting) => {
 					setting.addButton((button) =>

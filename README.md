@@ -40,7 +40,7 @@ On a second computer with the same vault, the template and **Save scans to** com
 
 - No Papersync server, no Papersync account, no telemetry.
 - **Folder sync** reads your chosen folder outside the vault, and marks each imported scan there as synced. To suggest a folder, Settings looks for one named Papersync in the common sync locations, and can create it when you pick one. On macOS, reading an iCloud file that was offloaded asks iCloud to download it. The plugin makes no network requests.
-- **Google Drive** needs a Google account and talks only to Google, with the `drive.file` scope. Imported scans are marked as synced there too. The plugin asks for your email address, to show which account is connected. The sign-in token stays in Obsidian's secret storage. See [SECURITY.md](SECURITY.md).
+- **Google Drive** needs a Google account and talks only to Google, with the `drive.file` scope. Imported scans are marked as synced there too. The plugin asks for your email address, to show which account is connected. The sign-in token stays in Obsidian's secret storage. **Change storage** signs out this computer only; to end the access on every device, remove Papersync at [myaccount.google.com/permissions](https://myaccount.google.com/permissions). See [SECURITY.md](SECURITY.md).
 
 ## Install
 

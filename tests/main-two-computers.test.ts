@@ -507,30 +507,10 @@ describe('a settings file that is not there yet', () => {
 		const tab = new PaperSyncSettingTab({} as never, Object.assign(plugin, { registerDomEvent: jest.fn() })) as unknown as { refresh: () => void; fullReset: () => Promise<void> };
 		tab.refresh = jest.fn();
 		await tab.fullReset();
-		expect(request.mock.calls).toEqual([[expect.objectContaining({ url: 'https://oauth2.googleapis.com/revoke', body: 'token=token' })]]);
 		expect(plugin.app.secretStorage.getSecret(OAUTH_TOKEN_SECRET_ID)).toBe('');
-		await tab.fullReset();
-		expect(request).toHaveBeenCalledTimes(1);
-	});
-
-	it.each(['fullReset', 'disconnectGoogle'] as const)('a folder picked while Google has not answered yet stays (%s)', async (button) => {
-		let answer!: (response: unknown) => void;
-		jest.spyOn(obsidian, 'requestUrl').mockClear().mockReturnValue(new Promise((resolve) => { answer = resolve; }) as never);
-		const { plugin, device } = boot({ ...SHARED }, { [CONNECTION]: { setupComplete: true, lastSyncTimestamp: '', folderPath: '', backendType: 'drive' } }, 'token');
-		await start(plugin);
-		const tab = new PaperSyncSettingTab({} as never, Object.assign(plugin, { registerDomEvent: jest.fn() })) as unknown as {
-			refresh: () => void; fullReset: () => Promise<void>; disconnectGoogle: () => Promise<void>; selectFolderLocation: (path: string, type: string) => Promise<void>;
-		};
-		tab.refresh = jest.fn();
-		const pressed = tab[button]();
-		await jest.advanceTimersByTimeAsync(1000);
-		expect(plugin.settings).toMatchObject({ backendType: 'none', setupComplete: false });
-		await tab.selectFolderLocation(dir, 'custom');
-		answer({ status: 200 });
-		await pressed;
-		await jest.advanceTimersByTimeAsync(1000);
-		expect(plugin.settings).toMatchObject({ backendType: 'folder', folderPath: dir, setupComplete: true });
-		expect(device[CONNECTION]).toMatchObject({ backendType: 'folder', folderPath: dir });
+		expect(plugin.oauthManager?.isAuthenticated).toBe(false);
+		// Not even a word to Google: it would sign out every other device too.
+		expect(request).not.toHaveBeenCalled();
 	});
 
 	it('and changes nothing about the way of an ordinary Full reset', async () => {
