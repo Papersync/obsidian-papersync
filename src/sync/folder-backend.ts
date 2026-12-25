@@ -11,7 +11,7 @@ import { isSyncError } from '@/errors/error-handler';
 import { isICloudPath, triggerICloudDownload, isDataless } from '@/sync/icloud-offload';
 import { logger } from '@/utils/logger';
 import { errorMessage } from '@/utils/error-message';
-import { ask, isExistingDirectory } from '@/utils/fs';
+import { ask } from '@/utils/fs';
 
 const DEBOUNCE_MS = 500;
 // A photo that changed more recently than this may still be growing.
@@ -129,14 +129,13 @@ export class FolderBackend implements SyncBackend {
 	// keep the field type in the DOM domain to match.
 	private debounceTimer: number | null = null;
 	private monitorTimer: number | null = null;
-	// Set when the watch is re-armed after the folder came back, so that pass
-	// reports even an empty discovery: the engine turns it into a completed sync,
-	// which is what clears the folder_missing error from the status bar and settings.
-	private recovering = false;
+	private checking = false;
+	private checks = 0;
+	private lastNames: Set<string> | null = null;
 	// One report per disappearance, however many paths notice it (the watch event,
-	// the monitor, a background pass). Cleared when the watch is armed again.
+	// the monitor, a background pass). Cleared by a successful listing.
 	private goneReported = false;
-	// The folder has been seen missing since the watch was last armed, by anyone
+	// The folder has been seen missing since the last listing, by anyone
 	// (including a Sync now whose discovery hit ENOENT). Only then is there an
 	// error to clear, so only then does a re-arm run the recovery pass. A watch
 	// that merely broke on a present folder re-arms quietly: no completed sync, no
@@ -179,6 +178,8 @@ export class FolderBackend implements SyncBackend {
 		this.running = true;
 		this.startMonitor();
 		this.startWatch();
+		// A watch can be refused even when the folder is readable.
+		if (!this.watcher && !this.lost) {this.debouncedDiscovery();}
 	}
 
 	stop(): void {
@@ -189,7 +190,7 @@ export class FolderBackend implements SyncBackend {
 			this.debounceTimer = null;
 		}
 		if (this.monitorTimer !== null) {
-			window.clearInterval(this.monitorTimer);
+			window.clearTimeout(this.monitorTimer);
 			this.monitorTimer = null;
 		}
 		logger.info('Folder watcher stopped');
@@ -201,16 +202,14 @@ export class FolderBackend implements SyncBackend {
 		try {
 			this.watcher = fs.watch(this.folderPath, { recursive: false }, (eventType, filename) => {
 				// A photo too: it may be the one a scan is waiting for.
-				if (filename && ['.json', ...IMAGE_EXTENSIONS].some((extension) => filename.endsWith(extension))) {
+				if (!filename || ['.json', ...IMAGE_EXTENSIONS].some((extension) => filename.endsWith(extension))) {
 					this.debouncedDiscovery();
 					return;
 				}
 				// Deleting, moving, or unmounting the watched folder itself arrives, where
 				// it arrives at all, as a plain 'rename'. The fast path; the monitor is
 				// the guarantee.
-				if (eventType === 'rename' && !isExistingDirectory(this.folderPath)) {
-					this.folderGone();
-				}
+				if (eventType === 'rename') {void this.checkFolder(false);}
 			});
 
 			// fs.watch emits 'error' asynchronously; without a listener Node throws it
@@ -219,22 +218,16 @@ export class FolderBackend implements SyncBackend {
 			this.watcher.on('error', (err) => {
 				logger.error(`Folder watcher error: ${errorMessage(err)}`);
 				this.closeWatcher();
-				if (!isExistingDirectory(this.folderPath)) {
-					this.folderGone();
-				}
+				void this.checkFolder(false);
 			});
 
-			this.goneReported = false;
-			this.lost = false;
 			logger.info(`Folder watcher started on ${this.folderPath}`);
 			this.debouncedDiscovery();
 		} catch (err) {
 			// Typically the folder is missing (at startup, or it went away again).
 			// Say so now; the monitor resumes the watch once the folder exists.
 			logger.error(`Failed to start Folder watcher: ${errorMessage(err)}`);
-			if (!isExistingDirectory(this.folderPath)) {
-				this.folderGone();
-			}
+			if (isENOENT(err)) {this.folderGone();}
 		}
 	}
 
@@ -245,19 +238,45 @@ export class FolderBackend implements SyncBackend {
 	// while not watching means re-arm. The watch event only makes the first faster.
 	private startMonitor(): void {
 		if (this.monitorTimer !== null) {return;}
-		this.monitorTimer = window.setInterval(() => this.checkFolder(), this.checkIntervalMs);
+		this.monitorTimer = window.setTimeout(() => {
+			this.monitorTimer = null;
+			this.startMonitor();
+			void this.checkFolder(true);
+		}, this.checkIntervalMs);
 	}
 
-	private checkFolder(): void {
-		const present = isExistingDirectory(this.folderPath);
-		if (this.watcher && !present) {
-			this.folderGone();
-			return;
-		}
-		if (!this.watcher && present) {
-			logger.info(`Resuming the watch on ${this.folderPath}`);
-			this.recovering = this.lost;
-			this.startWatch();
+	private async checkFolder(rearm: boolean): Promise<void> {
+		// A network drive can take longer than a tick to answer. Watch events
+		// and the monitor share a single outstanding check.
+		if (this.checking) {return;}
+		this.checking = true;
+		try {
+			const stat = await ask.stat(this.folderPath);
+			if (!this.running) {return;}
+			if (!stat.isDirectory()) {
+				this.folderGone();
+				return;
+			}
+			if (!rearm) {return;}
+			if (!this.watcher) {
+				this.startWatch();
+				// A readable folder may still refuse every watch.
+				if (this.lost && this.debounceTimer === null) {this.debouncedDiscovery();}
+			}
+			// Some drives never send events. Once a minute compare names only,
+			// without opening every scan again when nothing changed.
+			if (++this.checks % 12 === 0 && this.debounceTimer === null) {
+				const names = await ask.readdir(this.folderPath);
+				if (!this.running) {return;}
+				const previous = this.lastNames;
+				if (!previous || names.length !== previous.size || names.some((name) => !previous.has(name))) {
+					this.debouncedDiscovery();
+				}
+			}
+		} catch (err) {
+			this.reportFolderError(isENOENT(err) ? this.folderMissingError() : folderAccessError(err, this.folderPath));
+		} finally {
+			this.checking = false;
 		}
 	}
 
@@ -287,6 +306,7 @@ export class FolderBackend implements SyncBackend {
 			window.clearTimeout(this.debounceTimer);
 		}
 		this.debounceTimer = window.setTimeout(() => {
+			this.debounceTimer = null;
 			void this.runDebouncedDiscovery();
 		}, DEBOUNCE_MS);
 	}
@@ -294,21 +314,28 @@ export class FolderBackend implements SyncBackend {
 	// A debounced background pass: errors are logged and reported here.
 	private async runDebouncedDiscovery(): Promise<void> {
 		try {
+			// Even an empty first pass clears the missing-folder error.
+			const recovering = this.lost;
 			const refs = await this.discoverUnsynced();
 			if (!this.running) {return;}
-			if (refs.length > 0 || this.recovering) {
-				this.recovering = false;
+			if (refs.length > 0 || recovering) {
 				await this.onScanDiscovered?.(refs);
 			} else {
 				this.onPollResult?.succeeded(refs);
 			}
 		} catch (err) {
 			logger.warn(`Folder discovery failed: ${errorMessage(err)}`);
-			// A background pass has no caller to report to, so a missing folder is
-			// handed to the engine here.
-			if (isSyncError(err) && err.type === 'folder_missing') {
-				this.folderGone();
-			}
+			this.reportFolderError(err);
+		}
+	}
+
+	private reportFolderError(err: unknown): void {
+		if (!this.running || !isSyncError(err)) {return;}
+		this.lastNames = null;
+		if (err.type === 'folder_missing') {
+			this.folderGone();
+		} else if (err.type === 'folder_access' && !err.retriable) {
+			this.onUnavailable?.(err);
 		}
 	}
 
@@ -330,7 +357,10 @@ export class FolderBackend implements SyncBackend {
 
 	async discoverUnsynced(): Promise<ScanListing> {
 		const entries = await this.listFolder();
+		this.lost = false;
+		this.goneReported = false;
 		const presentSet = new Set(entries);
+		this.lastNames = presentSet;
 		// Evicted iCloud files are listed only as `.name.icloud` placeholders;
 		// fold them back to their real names so offloaded scans stay discoverable.
 		const entrySet = new Set(entries.map(materializedName));
@@ -427,7 +457,7 @@ export class FolderBackend implements SyncBackend {
 				}
 				throw folderAccessError(err, filePath);
 			}
-			if (fs.existsSync(placeholderPath(filePath))) {
+			if (await ask.lstat(placeholderPath(filePath)).catch(() => null)) {
 				const downloaded = await triggerICloudDownload(filePath);
 				if (downloaded) {
 					return await readCapped(filePath, maxBytes);
