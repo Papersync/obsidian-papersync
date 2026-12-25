@@ -151,10 +151,12 @@ export class SyncState {
 		this._isSyncing = syncing;
 	}
 
-	advanceTimestamp(timestamp: string): void {
-		if (timestamp > this._lastSyncTimestamp) {
+	// Only a late listing that revealed unfinished work behind the previous
+	// checkpoint can move it back. A restart must still see that work.
+	advanceTimestamp(timestamp: string, before: string | null = null): void {
+		if (timestamp > this._lastSyncTimestamp || (before !== null && this._lastSyncTimestamp >= before)) {
 			this._lastSyncTimestamp = timestamp;
-			logger.info(`Sync cursor advanced to ${timestamp}`);
+			logger.info(`Sync cursor set to ${timestamp}`);
 			this.notify();
 		}
 	}

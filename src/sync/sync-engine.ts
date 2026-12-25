@@ -590,16 +590,25 @@ export class SyncEngine {
 	// one that is still to be retried (`ceiling`). What is saved stays behind every stuck
 	// scan too: after a restart, or an update of the plugin, it is listed and tried again.
 	private saveProgress(dealtWith: string[], ceiling: string | null): void {
-		const newest = (times: string[]): string => times.reduce((a, b) => (a > b ? a : b), '');
-		const limit = earlier(ceiling, this.stuck.earliestPending);
-		const done = limit === null ? dealtWith : dealtWith.filter((time) => time < limit);
-		const reached = newest(done);
+		const progress = (current: string, before: string | null): string => {
+			const done = before === null ? dealtWith : dealtWith.filter((time) => time < before);
+			const reached = done.reduce((a, b) => (a > b ? a : b), '');
+			// A late upload may be the oldest item in this listing. Rewind
+			// just past it without replaying the entire history on every poll.
+			if (!reached && before !== null && current >= before) {
+				return new Date(Date.parse(before) - 1).toISOString();
+			}
+			return reached;
+		};
+		const reached = progress(this.sessionCursor, earlier(ceiling, this.stuck.earliestPending));
 		if (reached !== '') {
 			this.sessionCursor = reached;
 			this.backend.updateLastSyncTimestamp?.(reached);
 		}
 		const { earliest } = this.stuck;
-		this.state.advanceTimestamp(earliest === null ? this.sessionCursor : newest(done.filter((time) => time < earliest)));
+		const limit = earlier(ceiling, earliest);
+		const saved = earliest === null ? this.sessionCursor : progress(this.state.lastSyncTimestamp, limit);
+		this.state.advanceTimestamp(saved, limit);
 	}
 
 	// A complete listing without a scan in it.
