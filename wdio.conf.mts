@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { obsidianBetaAvailable } from 'wdio-obsidian-service';
 import { otherPlugins } from './test/e2e/docker/other-plugins.mjs';
+import { endFileIfLost, watchForLostApp } from './test/e2e/lost-app';
+import type { MochaContext } from './test/e2e/lost-app';
 
 const cacheDir = path.resolve('.obsidian-cache');
 
@@ -75,8 +77,18 @@ export const config = {
 	framework: 'mocha',
 	reporters: ['spec', 'obsidian'],
 
-	afterTest: async (test: { title: string }, _context: unknown, { passed }: { passed: boolean }) => {
-		if (!passed && out !== undefined) {
+	// A command is sent once. wdio's own default sends it up to four times, 120 s each: a
+	// hidden retry, and a click or a script could run twice.
+	connectionRetryCount: 0,
+	connectionRetryTimeout: 60_000,
+
+	before: () => watchForLostApp(),
+	afterHook: async (_hook: unknown, context: MochaContext, { error }: { error?: Error }) => {
+		await endFileIfLost(context, error);
+	},
+	afterTest: async (test: { title: string }, context: MochaContext, { passed, error }: { passed: boolean; error?: Error }) => {
+		// Nothing is left to take a picture of when the app is lost.
+		if (!(await endFileIfLost(context, error)) && !passed && out !== undefined) {
 			await browser.saveScreenshot(path.join(out, `${row}-${test.title.replace(/[^\w]+/g, '-').slice(0, 80)}.png`)).catch(() => undefined);
 		}
 	},
