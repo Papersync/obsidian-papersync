@@ -130,14 +130,12 @@ export class FolderBackend implements SyncBackend {
 	private debounceTimer: number | null = null;
 	private monitorTimer: number | null = null;
 	private checking = false;
-	// Set when the watch is re-armed after the folder came back, so that pass
-	// reports even an empty discovery: the engine turns it into a completed sync,
-	// which is what clears the folder_missing error from the status bar and settings.
-	private recovering = false;
+	private checks = 0;
+	private lastNames: Set<string> | null = null;
 	// One report per disappearance, however many paths notice it (the watch event,
-	// the monitor, a background pass). Cleared when the watch is armed again.
+	// the monitor, a background pass). Cleared by a successful listing.
 	private goneReported = false;
-	// The folder has been seen missing since the watch was last armed, by anyone
+	// The folder has been seen missing since the last listing, by anyone
 	// (including a Sync now whose discovery hit ENOENT). Only then is there an
 	// error to clear, so only then does a re-arm run the recovery pass. A watch
 	// that merely broke on a present folder re-arms quietly: no completed sync, no
@@ -180,6 +178,8 @@ export class FolderBackend implements SyncBackend {
 		this.running = true;
 		this.startMonitor();
 		this.startWatch();
+		// A watch can be refused even when the folder is readable.
+		if (!this.watcher && !this.lost) {this.debouncedDiscovery();}
 	}
 
 	stop(): void {
@@ -202,7 +202,7 @@ export class FolderBackend implements SyncBackend {
 		try {
 			this.watcher = fs.watch(this.folderPath, { recursive: false }, (eventType, filename) => {
 				// A photo too: it may be the one a scan is waiting for.
-				if (filename && ['.json', ...IMAGE_EXTENSIONS].some((extension) => filename.endsWith(extension))) {
+				if (!filename || ['.json', ...IMAGE_EXTENSIONS].some((extension) => filename.endsWith(extension))) {
 					this.debouncedDiscovery();
 					return;
 				}
@@ -221,8 +221,6 @@ export class FolderBackend implements SyncBackend {
 				void this.checkFolder(false);
 			});
 
-			this.goneReported = false;
-			this.lost = false;
 			logger.info(`Folder watcher started on ${this.folderPath}`);
 			this.debouncedDiscovery();
 		} catch (err) {
@@ -257,9 +255,23 @@ export class FolderBackend implements SyncBackend {
 			if (!this.running) {return;}
 			if (!stat.isDirectory()) {
 				this.folderGone();
-			} else if (rearm && !this.watcher) {
-				this.recovering = this.lost;
+				return;
+			}
+			if (!rearm) {return;}
+			if (!this.watcher) {
 				this.startWatch();
+				// A readable folder may still refuse every watch.
+				if (this.lost && this.debounceTimer === null) {this.debouncedDiscovery();}
+			}
+			// Some drives never send events. Once a minute compare names only,
+			// without opening every scan again when nothing changed.
+			if (++this.checks % 12 === 0 && this.debounceTimer === null) {
+				const names = await ask.readdir(this.folderPath);
+				if (!this.running) {return;}
+				const previous = this.lastNames;
+				if (!previous || names.length !== previous.size || names.some((name) => !previous.has(name))) {
+					this.debouncedDiscovery();
+				}
 			}
 		} catch (err) {
 			this.reportFolderError(isENOENT(err) ? this.folderMissingError() : folderAccessError(err, this.folderPath));
@@ -294,6 +306,7 @@ export class FolderBackend implements SyncBackend {
 			window.clearTimeout(this.debounceTimer);
 		}
 		this.debounceTimer = window.setTimeout(() => {
+			this.debounceTimer = null;
 			void this.runDebouncedDiscovery();
 		}, DEBOUNCE_MS);
 	}
@@ -301,10 +314,11 @@ export class FolderBackend implements SyncBackend {
 	// A debounced background pass: errors are logged and reported here.
 	private async runDebouncedDiscovery(): Promise<void> {
 		try {
+			// Even an empty first pass clears the missing-folder error.
+			const recovering = this.lost;
 			const refs = await this.discoverUnsynced();
 			if (!this.running) {return;}
-			if (refs.length > 0 || this.recovering) {
-				this.recovering = false;
+			if (refs.length > 0 || recovering) {
 				await this.onScanDiscovered?.(refs);
 			} else {
 				this.onPollResult?.succeeded(refs);
@@ -317,6 +331,7 @@ export class FolderBackend implements SyncBackend {
 
 	private reportFolderError(err: unknown): void {
 		if (!this.running || !isSyncError(err)) {return;}
+		this.lastNames = null;
 		if (err.type === 'folder_missing') {
 			this.folderGone();
 		} else if (err.type === 'folder_access' && !err.retriable) {
@@ -342,7 +357,10 @@ export class FolderBackend implements SyncBackend {
 
 	async discoverUnsynced(): Promise<ScanListing> {
 		const entries = await this.listFolder();
+		this.lost = false;
+		this.goneReported = false;
 		const presentSet = new Set(entries);
+		this.lastNames = presentSet;
 		// Evicted iCloud files are listed only as `.name.icloud` placeholders;
 		// fold them back to their real names so offloaded scans stay discoverable.
 		const entrySet = new Set(entries.map(materializedName));

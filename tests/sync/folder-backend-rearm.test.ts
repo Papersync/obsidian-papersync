@@ -175,7 +175,7 @@ describe('FolderBackend folder monitor', () => {
 		expect(watcherOf(b)).toBeNull();
 	});
 
-	it('ignores a rename (or a nameless event) while the folder is still there', () => {
+	it('does not report a missing folder on a rename while it is still there', () => {
 		fs.mkdirSync(dir);
 		const b = make(60_000);
 		b.start();
