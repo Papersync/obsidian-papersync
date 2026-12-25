@@ -266,6 +266,34 @@ describe('FolderBackend.markSynced', () => {
 		fs.rmSync(tmp, { recursive: true, force: true });
 	});
 
+	it('never empties a scan while marking it, even when the new JSON is shorter', async () => {
+		const ref = { id: 'page', jsonPath: path.join(tmp, 'page.json'), imagePath: path.join(tmp, 'page.jpg') };
+		const original = { ...baseScan, markdown: 'صورة 📷', imageFileName: 'page.jpg', synced: false };
+		const text = JSON.stringify(original, null, 8).replace('ص', '\\u0635');
+		fs.writeFileSync(ref.jsonPath, text);
+		fs.writeFileSync(ref.imagePath, 'untouched');
+		// Observe the file after open but before the first byte is written.
+		const write = fs.promises.writeFile;
+		let onOpen = '';
+		const spy = jest.spyOn(fs.promises, 'writeFile').mockImplementationOnce(async (file, data, options) => {
+			const handle = await fs.promises.open(file as string, (options as { flag: number }).flag);
+			try {
+				onOpen = fs.readFileSync(ref.jsonPath, 'utf8');
+				await write(handle, data);
+			} finally {
+				await handle.close();
+			}
+		});
+		try {
+			await backend.markSynced(ref);
+		} finally {
+			spy.mockRestore();
+		}
+		expect(onOpen).toBe(text);
+		expect(JSON.parse(fs.readFileSync(ref.jsonPath, 'utf8'))).toEqual({ ...original, synced: true });
+		expect(fs.readFileSync(ref.imagePath, 'utf8')).toBe('untouched');
+	});
+
 	it('writes synced:true into the JSON file in place', async () => {
 		const base = '2026-04-12-143000';
 		writeScanJson(tmp, base, { ...baseScan, imageFileName: `${base}.jpg`, confidence: 0.9, title: '  Raw  ', future: { keep: true } });
