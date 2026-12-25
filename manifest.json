@@ -1,7 +1,7 @@
 {
 	"id": "papersync",
 	"name": "Papersync",
-	"version": "0.1.11",
+	"version": "0.1.12",
 	"minAppVersion": "1.13.4",
 	"description": "Turn handwritten pages into Markdown notes. The Papersync app reads handwriting with AI (OCR). Each scan syncs from Google Drive, iCloud Drive, Dropbox, OneDrive, Syncthing, or any synced folder.",
 	"author": "Papersync",
