@@ -10,6 +10,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
+import * as disk from '@/utils/fs';
 import { FolderBackend, FOLDER_CHECK_MS } from '@/sync/folder-backend';
 
 const CHECK = 40;
@@ -52,6 +53,54 @@ describe('FolderBackend folder monitor', () => {
 		backend?.stop();
 		backend = null;
 		fs.rmSync(root, { recursive: true, force: true });
+	});
+
+	it('uses one asynchronous check even on a stalled drive and ignores its answer after stop', async () => {
+		fs.mkdirSync(dir);
+		jest.useFakeTimers();
+		const b = make(5_000);
+		const sync = jest.spyOn(disk, 'isExistingDirectory');
+		let finish!: (stat: fs.Stats) => void;
+		const check = jest.spyOn(disk.ask, 'stat').mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+		try {
+			b.start();
+			await jest.advanceTimersByTimeAsync(16_000);
+			expect(sync).not.toHaveBeenCalled();
+			expect(check).toHaveBeenCalledTimes(1);
+			b.stop();
+			finish(fs.statSync(dir));
+			await jest.advanceTimersByTimeAsync(6_000);
+			expect(watcherOf(b)).toBeNull();
+			expect(check).toHaveBeenCalledTimes(1);
+			expect(reported).toEqual([]);
+		} finally {
+			b.stop();
+			jest.restoreAllMocks();
+			jest.useRealTimers();
+		}
+	});
+
+	it('drops the watch when the directory is replaced by a regular file', async () => {
+		fs.mkdirSync(dir);
+		const b = make();
+		b.start();
+		watcherOf(b)!.removeAllListeners('change');
+		fs.rmSync(dir, { recursive: true });
+		fs.writeFileSync(dir, '');
+		await until(() => watcherOf(b) === null, 'the watch to close');
+		expect(reported[0]!.type).toBe('folder_missing');
+	});
+
+	it('reports denied access during an asynchronous check', async () => {
+		fs.mkdirSync(dir);
+		const stat = jest.spyOn(disk.ask, 'stat').mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }));
+		try {
+			make().start();
+			await until(() => reported.length > 0, 'the access error');
+			expect(reported[0]!.type).toBe('folder_access');
+		} finally {
+			stat.mockRestore();
+		}
 	});
 
 	it('checks every 5 s by default', () => {
@@ -114,12 +163,13 @@ describe('FolderBackend folder monitor', () => {
 		expect(passes).toEqual([0]);
 	}, 15000);
 
-	it('reports immediately when the watch event does arrive (the fast path)', () => {
+	it('reports immediately when the watch event does arrive (the fast path)', async () => {
 		fs.mkdirSync(dir);
 		const b = make(60_000); // monitor too slow to be the one that notices
 		b.start();
 		fs.rmSync(dir, { recursive: true, force: true });
 		watcherOf(b)!.emit('change', 'rename', 'Papersync');
+		await until(() => reported.length > 0, 'the asynchronous folder check');
 
 		expect(reported.map((e) => e.type)).toEqual(['folder_missing']);
 		expect(watcherOf(b)).toBeNull();
@@ -146,12 +196,13 @@ describe('FolderBackend folder monitor', () => {
 		await until(() => watcherOf(b) !== null, 'the next check to re-arm the watch');
 	});
 
-	it('reports a watcher error as the folder being gone only when it actually is', () => {
+	it('reports a watcher error as the folder being gone only when it actually is', async () => {
 		fs.mkdirSync(dir);
 		const b = make(60_000);
 		b.start();
 		fs.rmSync(dir, { recursive: true, force: true });
 		watcherOf(b)!.emit('error', new Error('watched folder vanished'));
+		await until(() => reported.length > 0, 'the asynchronous folder check');
 		expect(reported.map((e) => e.type)).toEqual(['folder_missing']);
 	});
 
