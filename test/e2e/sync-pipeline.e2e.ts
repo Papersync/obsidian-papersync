@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { configureFolderBackend, closeSettings, vaultBasePath, writeScan, syncNow, readNotes, isoStamp, switchToMainWindow } from './helpers';
+import { configureFolderBackend, closeFirstRunSettings, vaultBasePath, writeScan, syncNow, readNotes, isoStamp, switchToMainWindow } from './helpers';
 import { fileExists, filesContaining, readFile } from './destination-helpers';
 
 // The folder pipeline end to end. Every test writes its own scan (own id and
@@ -53,7 +53,7 @@ describe('Sync pipeline E2E', function () {
 		dir = path.join(await vaultBasePath(), SCANS);
 		fs.mkdirSync(dir, { recursive: true });
 		await configureFolderBackend({ folderPath: dir, targetFolder: 'SyncTest', attachmentsFolder: 'SyncTest/attachments' });
-		await closeSettings(); // the first-run Settings window of the clean vault
+		await closeFirstRunSettings(); // the first-run Settings window of the clean vault
 	});
 
 	after(function () {

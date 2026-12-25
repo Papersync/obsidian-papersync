@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { configureFolderBackend, closeSettings, vaultBasePath, writeScan, syncNow, readNotes, isoStamp } from './helpers';
+import { configureFolderBackend, closeFirstRunSettings, vaultBasePath, writeScan, syncNow, readNotes, isoStamp } from './helpers';
 
 // A scan whose JSON cannot be marked synced (read-only file, a sync client's
 // lock) is rediscovered on every sync. The note's papersync-scans list must keep
@@ -25,7 +25,7 @@ describe('Dedupe when a scan cannot be marked synced', function () {
 		dir = path.join(await vaultBasePath(), SCANS);
 		fs.mkdirSync(dir, { recursive: true });
 		await configureFolderBackend({ folderPath: dir, targetFolder: 'ReadOnly', attachmentsFolder: 'ReadOnly/attachments' });
-		await closeSettings(); // the first-run Settings window of the clean vault
+		await closeFirstRunSettings(); // the first-run Settings window of the clean vault
 	});
 
 	after(function () {

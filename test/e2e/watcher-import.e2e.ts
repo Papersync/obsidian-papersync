@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { configureFolderBackend, closeSettings, vaultBasePath, writeScan, waitForNotes, isoStamp } from './helpers';
+import { configureFolderBackend, closeFirstRunSettings, vaultBasePath, writeScan, waitForNotes, isoStamp } from './helpers';
 
 // The everyday path: the phone drops a scan into the folder and it shows up in
 // the vault with nobody pressing Sync now. Only the folder watcher can import it
@@ -13,7 +13,7 @@ describe('Watcher-only import', function () {
 		dir = path.join(await vaultBasePath(), SCANS);
 		fs.mkdirSync(dir, { recursive: true });
 		await configureFolderBackend({ folderPath: dir, targetFolder: 'WatchOnly', attachmentsFolder: 'WatchOnly/attachments' });
-		await closeSettings(); // the first-run Settings window of the clean vault
+		await closeFirstRunSettings(); // the first-run Settings window of the clean vault
 	});
 
 	after(function () {

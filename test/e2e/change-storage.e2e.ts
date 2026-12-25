@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { configureFolderBackend, closeSettings, openPluginSettings, clickButtonWhenPresent, switchToMainWindow, vaultBasePath, writeScan, waitForNotes, waitForSyncIdle, readNotes, isoStamp } from './helpers';
+import { configureFolderBackend, closeFirstRunSettings, closeSettings, openPluginSettings, clickButtonWhenPresent, switchToMainWindow, vaultBasePath, writeScan, waitForNotes, waitForSyncIdle, readNotes, isoStamp } from './helpers';
 
 // Change storage on a folder backend must stop watching that folder: a scan that
 // lands in the old folder afterwards stays out of the vault.
@@ -15,7 +15,7 @@ describe('Folder Change storage', function () {
 		fs.mkdirSync(oldDir, { recursive: true });
 		fs.mkdirSync(newDir, { recursive: true });
 		await configureFolderBackend({ folderPath: oldDir, targetFolder: 'ChangeStorage', attachmentsFolder: 'ChangeStorage/attachments' });
-		await closeSettings(); // the first-run Settings window of the clean vault
+		await closeFirstRunSettings(); // the first-run Settings window of the clean vault
 	});
 
 	after(function () {
