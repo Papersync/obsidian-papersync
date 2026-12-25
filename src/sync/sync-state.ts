@@ -29,6 +29,7 @@ export class SyncState {
 	private _lastSyncTimestamp: string;
 	private _isSyncing = false;
 	private _lastError: string | null = null;
+	private _errorAlreadyShown = false;
 	private _lastSyncCompletedAt = 0;
 	private _emptySource: EmptySource | null = null;
 	private _stuck: StuckScan[] = [];
@@ -46,6 +47,7 @@ export class SyncState {
 	get lastSyncTimestamp(): string { return this._lastSyncTimestamp; }
 	get isSyncing(): boolean { return this._isSyncing; }
 
+	get errorAlreadyShown(): boolean { return this._errorAlreadyShown; }
 	get lastError(): string | null { return this._lastError; }
 	get lastSyncCompletedAt(): number { return this._lastSyncCompletedAt; }
 
@@ -86,7 +88,10 @@ export class SyncState {
 		this._status = status;
 		if (pendingCount !== undefined) {this._pendingCount = pendingCount;}
 		// A recovery clears any stale error detail so the UI stops showing it.
-		if (status !== 'error') {this._lastError = null;}
+		if (status !== 'error') {
+			this._lastError = null;
+			this._errorAlreadyShown = false;
+		}
 		if (changed) {
 			logger.info(`Sync state: ${status}${pendingCount !== undefined ? ` (${pendingCount} pending)` : ''}`);
 			this.notify();
@@ -127,6 +132,7 @@ export class SyncState {
 		this._status = 'synced';
 		this._pendingCount = pendingCount;
 		this._lastError = null;
+		this._errorAlreadyShown = false;
 		this._lastSyncCompletedAt = Date.now();
 		logger.info(`Sync state: synced (${pendingCount} pending)`);
 		this.notify();
@@ -134,7 +140,8 @@ export class SyncState {
 
 	// Records a sync failure with its real message and moves to the error state,
 	// always notifying so the surfaced detail refreshes even on a repeat error.
-	recordError(message: string): void {
+	recordError(message: string, alreadyShown = false): void {
+		this._errorAlreadyShown = alreadyShown;
 		this._lastError = message;
 		this._status = 'error';
 		logger.warn(`Sync error: ${message}`);

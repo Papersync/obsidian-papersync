@@ -630,7 +630,7 @@ export default class PaperSyncPlugin extends Plugin {
 
 		// Surface a single Notice with the real reason when sync first enters the error
 		// state, so a background failure is never silent. Gated on the transition.
-		if (enteringError) {
+		if (enteringError && !this.syncState.errorAlreadyShown) {
 			new Notice(snap.lastError ?? STRINGS.NOTICE_SYNC_ERROR, 10000);
 		}
 		// Record the wall-clock time a sync cycle last completed (distinct from the
