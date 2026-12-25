@@ -111,6 +111,30 @@ describe('SyncEngine failure handling across syncs', () => {
 		await done;
 	}
 
+	it.each(['online', 'offline'])('%s after stop leaves the old connection alone', (event) => {
+		const backend = makeBackend({ needsNetwork: true, polls: true });
+		const { engine, state } = engineFor(backend);
+		engine.start();
+		engine.stop();
+		window.dispatchEvent(new Event(event));
+		expect(backend.start).toHaveBeenCalledTimes(1);
+		expect(backend.stop).toHaveBeenCalledTimes(1);
+		expect(state.status).toBe('idle');
+	});
+
+	it('a successful empty poll resets the count of consecutive failures', () => {
+		const listen = jest.fn();
+		const { engine, state } = engineFor(makeBackend({ polls: true, setOnPollResult: listen }));
+		const poll = listen.mock.calls[0][0];
+		const error = createSyncError('network_timeout', 'offline');
+		for (let i = 0; i < 4; i++) {
+			poll.failed(error);
+			expect(state.status).not.toBe('error');
+			poll.succeeded([]);
+		}
+		engine.stop();
+	});
+
 	describe('a permanently bad scan (item 1)', () => {
 		const T1 = '2026-11-01T10:00:00.000Z';
 		const T2 = '2026-11-01T11:00:00.000Z';
